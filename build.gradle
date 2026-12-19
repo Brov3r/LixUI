@@ -35,14 +35,27 @@ def detectLwjglNatives = {
 // Natives are needed to run the tests and the demo, never to compile the library.
 def lwjglNatives = providers.gradleProperty('lwjglNatives').getOrElse(detectLwjglNatives())
 
+sourceSets {
+    demo {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+    test {
+        compileClasspath += sourceSets.demo.output
+        runtimeClasspath += sourceSets.demo.output
+    }
+}
+
 configurations {
     demoNatives {
         canBeConsumed = false
         canBeResolved = true
     }
-    demoRuntime {
-        canBeConsumed = false
-        canBeResolved = true
+    demoImplementation {
+        extendsFrom implementation
+    }
+    demoRuntimeOnly {
+        extendsFrom runtimeOnly, demoNatives
     }
     testRuntimeOnly {
         extendsFrom demoNatives
@@ -65,7 +78,7 @@ dependencies {
     testRuntimeOnly libs.junit.platform.launcher
     testRuntimeOnly libs.slf4j.simple
 
-    demoRuntime libs.slf4j.simple
+    demoRuntimeOnly libs.slf4j.simple
 
     demoNatives platform(libs.lwjgl.bom)
     lwjglModules.each { String module ->
@@ -98,7 +111,9 @@ checkstyle {
     maxWarnings = 0
 }
 
+def lwjglJvmArgs = ['--enable-native-access=ALL-UNNAMED', '--sun-misc-unsafe-memory-access=allow']
 tasks.withType(Test).configureEach {
+    jvmArgs lwjglJvmArgs
     useJUnitPlatform()
     testLogging {
         events 'passed', 'skipped', 'failed'
@@ -109,8 +124,12 @@ tasks.withType(Test).configureEach {
 tasks.withType(Jar).configureEach {
     destinationDirectory.set(file(customBuildPath))
 
+    boolean shaded = name == 'shadowJar'
     from(rootProject.file('LICENSE')) {
         into 'META-INF'
+        if (shaded) {
+            rename 'LICENSE', 'licenses/LixUI.txt'
+        }
     }
 }
 
@@ -125,6 +144,9 @@ tasks.named('shadowJar') {
     archiveClassifier.set('')
 
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    filesMatching('META-INF/LICENSE') {
+        path = 'META-INF/licenses/JSVG.txt'
+    }
     mergeServiceFiles()
     relocate 'com.github.weisj.jsvg', 'com.lixui.internal.jsvg'
 
@@ -156,8 +178,7 @@ tasks.named('assemble') {
     dependsOn 'buildReleaseJar'
 }
 
-def demoJvmArgs = ['--enable-native-access=ALL-UNNAMED', '--sun-misc-unsafe-memory-access=allow',
-                   '-Dfile.encoding=UTF-8',
+def demoJvmArgs = lwjglJvmArgs + ['-Dfile.encoding=UTF-8',
                    '-Dstdout.encoding=UTF-8',
                    '-Dstderr.encoding=UTF-8',
                    '-Dorg.slf4j.simpleLogger.showDateTime=false',
@@ -174,7 +195,7 @@ if (osName.contains('mac')) {
     tasks.register(taskName, JavaExec) {
         group = 'application'
         description = "Runs ${taskName == 'demoVulkan' ? 'the Vulkan' : 'the OpenGL'} demo."
-        classpath = sourceSets.main.runtimeClasspath + configurations.demoNatives + configurations.demoRuntime
+        classpath = sourceSets.demo.runtimeClasspath
         mainClass = providers.gradleProperty('demoMainClass').orElse(entryPoint)
 
         // LWJGL loads native libraries and uses Unsafe for direct memory access on Java 25.
@@ -185,7 +206,7 @@ if (osName.contains('mac')) {
 tasks.register('demoShots', JavaExec) {
     group = 'application'
     description = 'Renders the screenshot showcase, optionally writing PNG captures.'
-    classpath = sourceSets.main.runtimeClasspath + configurations.demoNatives + configurations.demoRuntime
+    classpath = sourceSets.demo.runtimeClasspath
     mainClass = 'com.lixui.demo.ScreenshotDemo'
 
     // LWJGL loads native libraries and uses Unsafe for direct memory access on Java 25.
@@ -195,15 +216,14 @@ tasks.register('demoShots', JavaExec) {
     }
 }
 
-def demoRuntimeClasspath = sourceSets.main.runtimeClasspath + configurations.demoNatives +
-        configurations.demoRuntime
+def demoRuntimeClasspath = sourceSets.demo.runtimeClasspath
 def demoJavaExecutable = javaToolchains.launcherFor(java.toolchain).get().executablePath.asFile.absolutePath
 def demoLogDir = layout.buildDirectory.dir('demo-logs').get().asFile
 
 tasks.register('demoBoth') {
     group = 'application'
     description = 'Runs the OpenGL and Vulkan demos side by side on the primary monitor.'
-    dependsOn 'classes'
+    dependsOn 'demoClasses'
 
     doLast {
         def classpath = demoRuntimeClasspath.asPath

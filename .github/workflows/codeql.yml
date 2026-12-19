@@ -108,7 +108,7 @@ jobs:
       if: matrix.language == 'java-kotlin' && matrix.build-mode == 'manual'
       # Build cache must be bypassed, otherwise compilation is restored from cache
       # and CodeQL has no compiled classes to analyze.
-      run: ./gradlew clean classes --no-build-cache
+      run: ./gradlew clean classes demoClasses --no-build-cache
 
     - name: Perform CodeQL Analysis
       uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
