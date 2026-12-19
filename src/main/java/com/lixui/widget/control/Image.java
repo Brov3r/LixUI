@@ -23,6 +23,7 @@ import com.lixui.widget.image.ImageSource;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * A non-interactive widget that draws a texture, a texture region, a bundled icon or a remote image.
@@ -94,6 +95,7 @@ public class Image extends Widget {
         releaseIconSet();
         iconSet = null;
         this.source = source;
+        invalidateLayout();
         if (source instanceof ImageSource.IconSource icon) {
             iconSet = new IconSet(icon.name());
         }
@@ -131,9 +133,7 @@ public class Image extends Widget {
         }
         cancelRemoteRequest();
         this.imageLoader = imageLoader;
-        if (context() != null) {
-            ensureRemoteImage();
-        }
+        invalidateLayout();
     }
 
     /**
@@ -463,12 +463,11 @@ public class Image extends Widget {
     }
 
     /**
-     * Loads the bundled icon or starts the remote request when the image is attached.
+     * Loads the bundled icon when the image is attached.
      */
     @Override
     protected void onAttached() {
         ensureIcon();
-        ensureRemoteImage();
     }
 
     /**
@@ -481,22 +480,23 @@ public class Image extends Widget {
     }
 
     /**
-     * Reloads icons and regenerates the remote request after a display scale change.
+     * Reloads icons after a display scale change.
      */
     @Override
     protected void onContextChanged() {
         releaseIconSet();
         ensureIcon();
-        ensureRemoteImage();
     }
 
     /**
-     * Refreshes the icon and remote request after the widget size has been assigned.
+     * Refreshes the icon and requests intrinsic dimensions for empty auto-sized images.
      */
     @Override
     protected void onLayout() {
         ensureIcon();
-        ensureRemoteImage();
+        if (isAutoSize() && isVisible() && bounds().isEmpty()) {
+            ensureRemoteImage();
+        }
     }
 
     /**
@@ -511,6 +511,9 @@ public class Image extends Widget {
             return;
         }
         ensureIcon();
+        if (source instanceof ImageSource.RemoteSource) {
+            ensureRemoteImage();
+        }
         Rect area = imageBounds();
         float radius = effectiveCornerRadius(area);
         if (background != null && background.a() > 0) {
@@ -623,19 +626,33 @@ public class Image extends Widget {
         cancelRemoteRequest();
         remoteRequest = request;
         long generation = remoteGeneration;
-        remoteHandle = imageLoader.load(request,
+        ImageHandle handle = imageLoader.load(request,
                 texture -> {
                     if (generation == remoteGeneration) {
                         remoteTexture = texture;
                         remoteFailed = false;
+                        invalidateLayout();
                     }
                 },
                 error -> {
                     if (generation == remoteGeneration) {
+                        if (error instanceof RejectedExecutionException) {
+                            // Retry only when the image is still visible on a later frame.
+                            cancelRemoteRequest();
+                            invalidateLayout();
+                            return;
+                        }
                         remoteTexture = null;
                         remoteFailed = true;
+                        invalidateLayout();
                     }
                 });
+        if (generation == remoteGeneration) {
+            remoteHandle = handle;
+        } else {
+            // A synchronous error callback can cancel the request before load returns.
+            handle.close();
+        }
     }
 
     private static int pixelSize(float logical, float scale) {

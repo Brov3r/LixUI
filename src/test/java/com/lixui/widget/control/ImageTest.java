@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -179,6 +181,56 @@ class ImageTest {
             image.clearIcon();
             assertNull(image.icon());
             assertNull(image.displayedTexture());
+        }
+    }
+
+    @Test
+    void defersRemoteWorkUntilTheImageIsVisible() {
+        try (WidgetManager manager = manager(new TestBackend())) {
+            ManualImageLoader loader = new ManualImageLoader();
+            Image image = new Image();
+            image.setImageLoader(loader);
+            image.setSource(ImageSource.remote("https://example.test/hidden.png"));
+            image.setSize(48, 48);
+            image.setVisible(false);
+            manager.add(image);
+            manager.render();
+            assertNull(loader.request);
+            image.setVisible(true);
+            manager.render();
+            assertEquals(48, loader.request.targetWidth());
+        }
+    }
+
+    @Test
+    void releasesAnImmediatelyRejectedRequestAndRetriesOnTheNextVisibleFrame() {
+        TestBackend backend = new TestBackend();
+        try (WidgetManager manager = manager(backend)) {
+            Texture remote = texture(manager, 16, 16);
+            AtomicInteger attempts = new AtomicInteger();
+            AtomicInteger releases = new AtomicInteger();
+            Image image = new Image();
+            image.setImageLoader((request, ready, error) -> {
+                if (attempts.incrementAndGet() == 1) {
+                    error.accept(new RejectedExecutionException());
+                } else {
+                    ready.accept(remote);
+                }
+                return releases::incrementAndGet;
+            });
+            image.setSource(ImageSource.remote("https://example.test/retry.png"));
+            image.setSize(16, 16);
+            manager.add(image);
+            manager.render();
+            assertEquals(1, releases.get());
+            image.setVisible(false);
+            manager.render();
+            assertEquals(1, attempts.get());
+            image.setVisible(true);
+            manager.render();
+            assertTrue(hasImageCommand(backend, remote));
+            manager.remove(image);
+            assertEquals(2, releases.get());
         }
     }
 

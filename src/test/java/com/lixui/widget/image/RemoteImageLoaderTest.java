@@ -14,10 +14,12 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -53,6 +55,33 @@ class RemoteImageLoaderTest {
             } finally {
                 loader.close();
             }
+        }
+    }
+
+    @Test
+    void cancellationImmediatelyFreesAQueuedSlot() throws InterruptedException {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(1));
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (WidgetManager manager = manager(new TestBackend());
+                RemoteImageLoader loader = new RemoteImageLoader(manager.context(), uri -> {
+                    started.countDown();
+                    release.await();
+                    return png(1, 1);
+                }, executor)) {
+            AtomicReference<Throwable> error = new AtomicReference<>();
+            AtomicReference<Texture> result = new AtomicReference<>();
+            loader.load(new ImageRequest(IMAGE_URI, 1, 1), result::set, error::set);
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            ImageHandle queued = loader.load(new ImageRequest(IMAGE_URI, 2, 2), result::set, error::set);
+            loader.load(new ImageRequest(IMAGE_URI, 3, 3), result::set, error::set);
+            manager.update(0);
+            assertTrue(error.get() instanceof RejectedExecutionException);
+            queued.close();
+            assertTrue(executor.getQueue().isEmpty());
+        } finally {
+            release.countDown();
         }
     }
 

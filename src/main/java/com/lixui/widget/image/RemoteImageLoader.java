@@ -29,11 +29,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -48,6 +50,7 @@ import java.util.function.Consumer;
 public final class RemoteImageLoader implements ImageLoader {
     private static final Logger LOGGER = LoggerFactory.getLogger(RemoteImageLoader.class);
     private static final int MAX_WORKERS = 2;
+    private static final int MAX_PENDING = 128;
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final long DEFAULT_MAX_CACHE_BYTES = 64L * 1024 * 1024;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
@@ -104,7 +107,8 @@ public final class RemoteImageLoader implements ImageLoader {
      *
      * @param request image request used as the cache key
      * @param onReady callback receiving the uploaded texture
-     * @param onError callback receiving a network, decoding or upload failure
+     * @param onError callback receiving a network, decoding or upload failure, or a
+     *                {@link RejectedExecutionException} when the worker queue is full
      * @return a handle that releases this request when closed
      * @throws NullPointerException if an argument is null
      * @throws IllegalStateException if the loader is closed
@@ -262,6 +266,9 @@ public final class RemoteImageLoader implements ImageLoader {
                 entries.remove(entry.request);
                 if (entry.future != null) {
                     entry.future.cancel(true);
+                    if (executor instanceof ThreadPoolExecutor pool && entry.future instanceof Runnable task) {
+                        pool.remove(task);
+                    }
                     entry.future = null;
                 }
             } else if (entry.references == 0 && cacheBytes > maxCacheBytes && !trimQueued) {
@@ -418,7 +425,8 @@ public final class RemoteImageLoader implements ImageLoader {
             thread.setDaemon(true);
             return thread;
         };
-        return Executors.newFixedThreadPool(MAX_WORKERS, factory);
+        return new ThreadPoolExecutor(MAX_WORKERS, MAX_WORKERS, 0, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(MAX_PENDING), factory);
     }
 
     /**
