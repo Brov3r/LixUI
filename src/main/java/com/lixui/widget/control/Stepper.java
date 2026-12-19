@@ -914,6 +914,7 @@ public class Stepper extends Widget {
     }
 
     private void notifyChange() {
+        valueChanged(currentIndex);
         if (onChange != null) {
             onChange.accept(currentIndex);
         }

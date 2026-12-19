@@ -313,6 +313,9 @@ public class TimePicker extends PickerField {
         this.hour = hour;
         this.minute = minute;
         syncManualInput();
+        if (changed) {
+            valueChanged(time());
+        }
         if (changed && onChange != null) {
             onChange.accept(time());
         }

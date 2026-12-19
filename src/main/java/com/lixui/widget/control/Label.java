@@ -1,9 +1,10 @@
 package com.lixui.widget.control;
 
+import com.lixui.Subscription;
+import com.lixui.binding.ObservableValue;
 import com.lixui.widget.Widget;
 import com.lixui.widget.FrameInfo;
 import com.lixui.widget.LayoutConstraints;
-import com.lixui.geometry.Rect;
 import com.lixui.geometry.Size;
 import com.lixui.graphics.Color;
 import com.lixui.render.RenderManager;
@@ -28,7 +29,6 @@ import java.util.Objects;
  * inherited font and the state-aware style text color unless an explicit color is assigned.
  */
 public class Label extends Widget {
-    private static final float STRIKE_RATIO = 0.3f;
 
     private String text;
     private Color textColor;
@@ -75,6 +75,17 @@ public class Label extends Widget {
     }
 
     /**
+     * Follows a text source, replacing the previous text binding.
+     *
+     * @param source observable non-null strings
+     * @return registration to stop following the source
+     * @throws NullPointerException if the source or its value is null
+     */
+    public final Subscription bindText(ObservableValue<String> source) {
+        return bind("text", source, this::setText);
+    }
+
+    /**
      * Replaces the label text.
      *
      * @param text label text
@@ -85,7 +96,7 @@ public class Label extends Widget {
             return;
         }
         this.text = Objects.requireNonNull(text, "text");
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -104,6 +115,7 @@ public class Label extends Widget {
      */
     public void setTextColor(Color textColor) {
         this.textColor = textColor;
+        invalidatePaint();
     }
 
     /**
@@ -125,7 +137,7 @@ public class Label extends Widget {
      */
     public void setFontFamily(FontFamily fontFamily) {
         this.fontFamily = fontFamily;
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -139,14 +151,14 @@ public class Label extends Widget {
 
     /**
      * Selects a bold, italic or regular face from the font family.
-     * The style is ignored when no family is assigned.
+     * Without a family, the attached label uses a synthetic variant of its inherited face.
      *
      * @param fontStyle requested font style
      * @throws NullPointerException if {@code fontStyle} is null
      */
     public void setFontStyle(FontStyle fontStyle) {
         this.fontStyle = Objects.requireNonNull(fontStyle, "fontStyle");
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -166,6 +178,7 @@ public class Label extends Widget {
      */
     public void setDecoration(TextDecoration decoration) {
         this.decoration = Objects.requireNonNull(decoration, "decoration");
+        invalidatePaint();
     }
 
     /**
@@ -184,6 +197,7 @@ public class Label extends Widget {
      */
     public void setShadow(TextShadow shadow) {
         this.shadow = shadow;
+        invalidatePaint();
     }
 
     /**
@@ -202,7 +216,7 @@ public class Label extends Widget {
      */
     public void setWrap(boolean wrap) {
         this.wrap = wrap;
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -225,7 +239,7 @@ public class Label extends Widget {
             throw new IllegalArgumentException("Maximum line count must be non-negative.");
         }
         this.maxLines = maxLines;
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -246,7 +260,7 @@ public class Label extends Widget {
      */
     public void setOverflow(TextOverflow overflow) {
         this.overflow = Objects.requireNonNull(overflow, "overflow");
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -269,7 +283,7 @@ public class Label extends Widget {
             throw new IllegalArgumentException("Line height must be finite and non-negative.");
         }
         this.lineHeight = lineHeight;
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -291,6 +305,7 @@ public class Label extends Widget {
      */
     public void setAlignment(HorizontalAlignment alignment) {
         this.horizontal = Objects.requireNonNull(alignment, "alignment");
+        invalidatePaint();
     }
 
     /**
@@ -310,6 +325,7 @@ public class Label extends Widget {
      */
     public void setVerticalAlignment(VerticalAlignment alignment) {
         this.vertical = Objects.requireNonNull(alignment, "alignment");
+        invalidatePaint();
     }
 
     /**
@@ -379,21 +395,13 @@ public class Label extends Widget {
 
     private void drawDecoration(RenderManager renderer, TextLayout layout, Font font,
                                 float anchorX, float anchorY, Color color) {
-        float thickness = Math.max(1, font.pixelSize() * 0.07f);
-        float underlineGap = Math.max(1, font.pixelSize() * 0.1f);
         for (TextLine line : layout.lines()) {
             if (line.width() <= 0) {
                 continue;
             }
             float x = anchorX + line.x();
             float baseline = anchorY + line.y() + font.ascent();
-            if (decoration.hasUnderline()) {
-                renderer.rect(new Rect(x, baseline + underlineGap, line.width(), thickness), color);
-            }
-            if (decoration.hasStrikethrough()) {
-                renderer.rect(new Rect(x, baseline - font.ascent() * STRIKE_RATIO,
-                        line.width(), thickness), color);
-            }
+            renderer.textDecoration(font, decoration, x, baseline, line.width(), color);
         }
     }
 
@@ -439,6 +447,10 @@ public class Label extends Widget {
 
     private Font resolvedFont() {
         Font inherited = font();
-        return fontFamily != null ? fontFamily.resolve(fontStyle) : inherited;
+        if (fontFamily != null) {
+            return fontFamily.resolve(fontStyle);
+        }
+        return inherited != null && fontStyle != FontStyle.REGULAR && context() != null
+                ? context().styledFont(inherited, fontStyle) : inherited;
     }
 }

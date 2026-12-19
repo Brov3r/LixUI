@@ -166,6 +166,28 @@ class LabelTest {
     }
 
     @Test
+    void honorsStylesWithoutAnExplicitFamilyAndReusesTheAtlas() {
+        TestBackend backend = new TestBackend();
+        try (WidgetManager manager = manager(backend)) {
+            Font regular = font(manager, 16, FontStyle.REGULAR);
+            manager.setDefaultFont(regular);
+            Label label = new Label("A");
+            manager.add(label);
+            for (FontStyle style : FontStyle.values()) {
+                label.setFontStyle(style);
+                manager.render();
+                var text = (TextCommand) backend.lastDrawList().commands().getFirst();
+                assertEquals(regular.styled(style).glyph('A').width(), text.glyphs().getFirst().bounds().width());
+                assertEquals(backend.lastCreatedTexture(), text.texture());
+            }
+            label.setFontStyle(FontStyle.BOLD);
+            manager.render();
+            assertEquals(4, backend.created().size());
+        }
+        assertEquals(4, backend.destroyed().size());
+    }
+
+    @Test
     void appliesFamilyStyleDecorationsAndShadow() {
         TestBackend backend = new TestBackend();
         Color shadowColor = Color.rgb(0, 0, 0);

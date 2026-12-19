@@ -591,8 +591,10 @@ public class ImageGallery extends Widget {
     }
 
     private void notifySelectionChanged() {
+        List<Integer> snapshot = List.copyOf(selected);
+        valueChanged(snapshot);
         if (selectionListener != null) {
-            selectionListener.accept(List.copyOf(selected));
+            selectionListener.accept(snapshot);
         }
     }
 

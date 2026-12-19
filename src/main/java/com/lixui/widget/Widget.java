@@ -1,5 +1,8 @@
 package com.lixui.widget;
 
+import com.lixui.Subscription;
+import com.lixui.binding.ObservableValue;
+import com.lixui.binding.Property;
 import com.lixui.geometry.Point;
 import com.lixui.geometry.Rect;
 import com.lixui.geometry.Size;
@@ -19,9 +22,13 @@ import com.lixui.widget.tooltip.TooltipSettings;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A retained UI node with bounds, children, drawing, logic and input hooks.
@@ -64,6 +71,12 @@ public abstract class Widget {
     private boolean verticalOrder;
     private CustomCursor customCursor;
     private Rect layoutInput;
+    private boolean measureCached;
+    private LayoutConstraints measureInput;
+    private Size measuredSize;
+    private Transform translation;
+    private RenderManager.PaintCache paintCache;
+    private RenderManager.PaintCache subtreeCache;
     private float grow;
     private Widget tooltip;
     private TooltipSettings tooltipSettings;
@@ -75,11 +88,169 @@ public abstract class Widget {
     private boolean hovered;
     private boolean pressed;
     private boolean focused;
+    private List<Listener<?>> listeners;
+    private Map<String, WidgetBinding<?>> bindings;
 
     /**
      * Creates a widget with empty bounds and no children.
      */
     protected Widget() {
+    }
+
+    /**
+     * Registers a target or bubbling listener. Listeners run in registration order before
+     * default actions. Closing the returned subscription removes only this registration.
+     *
+     * @param <E> event type accepted by the listener
+     * @param type event class, including subclasses
+     * @param handler synchronous listener
+     * @return removable registration
+     * @throws NullPointerException if an argument is null
+     */
+    public final <E extends WidgetEvent> Subscription on(Class<E> type, Consumer<? super E> handler) {
+        return listen(type, handler, false);
+    }
+
+    /**
+     * Registers a capture listener, invoked from the root down to the target.
+     *
+     * @param <E> event type accepted by the listener
+     * @param type event class, including subclasses
+     * @param handler synchronous listener
+     * @return removable registration
+     * @throws NullPointerException if an argument is null
+     */
+    public final <E extends WidgetEvent> Subscription onCapture(Class<E> type, Consumer<? super E> handler) {
+        return listen(type, handler, true);
+    }
+
+    private <E extends WidgetEvent> Subscription listen(Class<E> type, Consumer<? super E> handler, boolean capture) {
+        Listener<E> entry = new Listener<>(Objects.requireNonNull(type), Objects.requireNonNull(handler), capture);
+        if (listeners == null) {
+            listeners = new ArrayList<>();
+        }
+        listeners.add(entry);
+        return () -> {
+            entry.active = false;
+            listeners.remove(entry);
+        };
+    }
+
+    private static final class Listener<E extends WidgetEvent> {
+        private final Class<E> type;
+        private final Consumer<? super E> handler;
+        private final boolean capture;
+        private boolean active = true;
+
+        Listener(Class<E> type, Consumer<? super E> handler, boolean capture) {
+            this.type = type;
+            this.handler = handler;
+            this.capture = capture;
+        }
+
+        void accept(WidgetEvent event) {
+            handler.accept(type.cast(event));
+        }
+    }
+
+    final boolean observes(Class<? extends WidgetEvent> type) {
+        for (Widget node = this; node != null; node = node.parent) {
+            if (node.listeners != null) {
+                for (Listener<?> listener : node.listeners) {
+                    if (listener.type.isAssignableFrom(type)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    final boolean deliver(WidgetEvent event, boolean capture) {
+        if (listeners == null || listeners.isEmpty()) {
+            return false;
+        }
+        for (Listener<?> listener : List.copyOf(listeners)) {
+            if (listener.active && listener.capture == capture && listener.type.isInstance(event)) {
+                listener.accept(event);
+                if (event.isConsumed()) {
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Notifies listeners after a control commits an edit.
+     *
+     * @param value new control value
+     */
+    protected final void valueChanged(Object value) {
+        invalidatePaint();
+        if (bindings != null) {
+            for (WidgetBinding<?> binding : List.copyOf(bindings.values())) {
+                binding.commit();
+            }
+        }
+        if (observes(ValueChangedEvent.class)) {
+            new ValueChangedEvent(this, value).dispatch();
+        }
+    }
+
+    /**
+     * Follows a model immediately, suspending observation on detach and refreshing on reattachment.
+     * A new binding with the same name replaces the previous one.
+     *
+     * @param <T> model value type
+     * @param name local binding slot
+     * @param source observable model
+     * @param setter applies model updates to this widget
+     * @return registration that permanently removes this binding
+     * @throws NullPointerException if an argument is null
+     */
+    public final <T> Subscription bind(String name, ObservableValue<T> source, Consumer<? super T> setter) {
+        return installBinding(name, new WidgetBinding<>(source, setter, null, null));
+    }
+
+    /**
+     * Connects an editor to a model in both directions. The model supplies the initial value;
+     * calls to {@link #valueChanged(Object)} write back the current editor value.
+     *
+     * @param <T> editable value type
+     * @param name local binding slot to replace
+     * @param model writable property
+     * @param getter reads the editor value
+     * @param setter applies the model value
+     * @return registration that permanently removes this binding
+     * @throws NullPointerException if an argument is null
+     */
+    public final <T> Subscription bindBidirectional(String name, Property<T> model, Supplier<T> getter,
+                                                   Consumer<? super T> setter) {
+        return installBinding(name, new WidgetBinding<>(model, setter, Objects.requireNonNull(getter), model::set));
+    }
+
+    private Subscription installBinding(String name, WidgetBinding<?> binding) {
+        Objects.requireNonNull(name, "name");
+        if (bindings == null) {
+            bindings = new LinkedHashMap<>();
+        }
+        WidgetBinding<?> previous = bindings.put(name, binding);
+        if (previous != null) {
+            previous.disconnect();
+        }
+        Subscription removal = () -> {
+            if (bindings.remove(name, binding)) {
+                binding.disconnect();
+            }
+        };
+        try {
+            binding.connect();
+        } catch (RuntimeException | Error failure) {
+            removal.close();
+            throw failure;
+        }
+        return removal;
     }
 
     /**
@@ -144,7 +315,8 @@ public abstract class Widget {
     public final void setBounds(Rect bounds) {
         if (!this.bounds.equals(Objects.requireNonNull(bounds, "bounds"))) {
             this.bounds = bounds;
-            invalidateLayout();
+            invalidateTransform();
+            invalidateMeasure();
         }
     }
 
@@ -177,6 +349,7 @@ public abstract class Widget {
         if (previous.x() != x || previous.y() != y) {
             child.bounds = new Rect(x, y, previous.width(), previous.height());
             child.layoutInput = null;
+            child.invalidateTransform();
             orderedChildren = false;
         }
     }
@@ -228,7 +401,7 @@ public abstract class Widget {
         }
         minimumWidth = width;
         minimumHeight = height;
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -267,7 +440,7 @@ public abstract class Widget {
         }
         maximumWidth = width;
         maximumHeight = height;
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -288,6 +461,7 @@ public abstract class Widget {
      */
     public final void setClipToBounds(boolean clipToBounds) {
         this.clipToBounds = clipToBounds;
+        invalidatePaint();
     }
 
     /**
@@ -302,8 +476,16 @@ public abstract class Widget {
      */
     public final Size measure(LayoutConstraints constraints) {
         Objects.requireNonNull(constraints, "constraints");
+        if (measureCached && constraints.equals(measureInput)) {
+            return measuredSize;
+        }
         Size measured = Objects.requireNonNull(onMeasure(constraints), "onMeasure result");
-        return constraints.constrain(measured);
+        Size result = constraints.constrain(measured);
+        if (measureCached) {
+            measureInput = constraints;
+            measuredSize = result;
+        }
+        return result;
     }
 
     /**
@@ -586,7 +768,7 @@ public abstract class Widget {
             throw new IllegalArgumentException("Grow factor must be finite and non-negative.");
         }
         this.grow = grow;
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**
@@ -615,16 +797,95 @@ public abstract class Widget {
         invalidateLayout();
     }
 
-    /** Requests layout for this widget and its ancestors on the next layout pass. */
+    /**
+     * Enables reuse of the last measurement under identical constraints. Disabled by default.
+     * Call {@link #invalidateMeasure()} when intrinsic content or sizing rules change.
+     *
+     * @param cached true for widgets with stable intrinsic dimensions
+     */
+    public final void setMeasureCached(boolean cached) {
+        measureCached = cached;
+        invalidateMeasure();
+    }
+
+    /**
+     * Reuses this widget's own drawing commands while still visiting its children.
+     * Use only for stable, balanced drawing and call {@link #invalidatePaint()} for changes
+     * such as animation or external data. Disabled by default.
+     *
+     * @param cached true to record the next drawing for reuse
+     */
+    public final void setPaintCached(boolean cached) {
+        paintCache = cached ? new RenderManager.PaintCache() : null;
+        invalidatePaint();
+    }
+
+    /**
+     * Records this widget and its descendants as a single drawing. Use for static content only:
+     * custom data changes and animations must invalidate the affected widget's paint.
+     * Input, updates and layout remain active.
+     *
+     * @param cached true to skip the drawing traversal on cache hits
+     */
+    public final void setSubtreeCached(boolean cached) {
+        subtreeCache = cached ? new RenderManager.PaintCache() : null;
+        invalidatePaint();
+    }
+
+    /** Discards intrinsic sizes and requests layout for this widget and its ancestors. */
+    public final void invalidateMeasure() {
+        invalidateGeometry(true);
+    }
+
+    /** Requests arrangement and repaint while preserving explicitly cached intrinsic sizes. */
     public final void invalidateLayout() {
+        invalidateGeometry(false);
+    }
+
+    private void invalidateGeometry(boolean measure) {
         for (Widget widget = this; widget != null; widget = widget.parent) {
+            if (measure) {
+                widget.measureInput = null;
+            }
             widget.layoutInput = null;
             widget.orderedChildren = false;
+            widget.clearPaintCaches();
         }
     }
 
-    private void resetInheritedLayout() {
+    /** Requests fresh drawing commands for this widget without changing layout or measurement. */
+    public final void invalidatePaint() {
+        clearPaintCaches();
+        for (Widget ancestor = parent; ancestor != null; ancestor = ancestor.parent) {
+            if (ancestor.subtreeCache != null) {
+                ancestor.subtreeCache.invalidate();
+            }
+        }
+    }
+
+    private void clearPaintCaches() {
+        if (paintCache != null) {
+            paintCache.invalidate();
+        }
+        if (subtreeCache != null) {
+            subtreeCache.invalidate();
+        }
+    }
+
+    /** Refreshes local translation and drawing without remeasuring or arranging children. */
+    public final void invalidateTransform() {
+        translation = null;
+        invalidatePaint();
+    }
+
+    private void resetCaches() {
+        measureInput = null;
         layoutInput = null;
+        invalidateTransform();
+    }
+
+    private void resetInheritedLayout() {
+        resetCaches();
         for (Widget child : children) {
             child.resetInheritedLayout();
         }
@@ -647,11 +908,15 @@ public abstract class Widget {
         if (parent != null) {
             parent.orderedChildren = false;
         }
+        Rect previous = this.bounds;
         if (autoSize && !fillViewport) {
             Size natural = measure(LayoutConstraints.loose(bounds.width(), bounds.height()));
             this.bounds = new Rect(bounds.x(), bounds.y(), natural.width(), natural.height());
         } else {
             this.bounds = bounds;
+        }
+        if (!previous.equals(this.bounds)) {
+            invalidateTransform();
         }
         if (layoutCached) {
             layoutInput = bounds;
@@ -711,6 +976,26 @@ public abstract class Widget {
     }
 
     /**
+     * Changes the drawing and hit order without detaching the child or losing capture.
+     *
+     * @param child direct child to move
+     * @param index desired final position in the child list
+     * @throws IllegalArgumentException if the child is absent or the index is invalid
+     */
+    protected final void moveChild(Widget child, int index) {
+        int previous = indexOfIdentity(children, child);
+        if (previous < 0 || index < 0 || index >= children.size()) {
+            throw new IllegalArgumentException("Invalid child or destination.");
+        }
+        if (previous != index) {
+            children.remove(previous);
+            children.add(index, child);
+            childSnapshot = null;
+            invalidateLayout();
+        }
+    }
+
+    /**
      * Attaches a child at a specific position in drawing and keyboard traversal order.
      *
      * @param index insertion position, from zero through the current child count
@@ -737,7 +1022,7 @@ public abstract class Widget {
             }
         }
         children.add(index, child);
-        invalidateLayout();
+        invalidateMeasure();
         childSnapshot = null;
         child.setParent(this);
         try {
@@ -1295,10 +1580,22 @@ public abstract class Widget {
 
     private void drawPositioned(RenderManager renderer, FrameInfo frame, Rect clip,
                                 float absoluteX, float absoluteY) {
+        if (subtreeCache != null) {
+            renderer.drawCached(subtreeCache, () -> drawAtPosition(renderer, frame, clip, absoluteX, absoluteY));
+        } else {
+            drawAtPosition(renderer, frame, clip, absoluteX, absoluteY);
+        }
+    }
+
+    private void drawAtPosition(RenderManager renderer, FrameInfo frame, Rect clip,
+                                float absoluteX, float absoluteY) {
         if (bounds.x() == 0 && bounds.y() == 0) {
             drawLocal(renderer, frame, clip, absoluteX, absoluteY);
         } else {
-            renderer.withTransform(Transform.translation(bounds.x(), bounds.y()),
+            if (translation == null) {
+                translation = Transform.translation(bounds.x(), bounds.y());
+            }
+            renderer.withTransform(translation,
                     () -> drawLocal(renderer, frame, clip, absoluteX, absoluteY));
         }
     }
@@ -1307,7 +1604,11 @@ public abstract class Widget {
                            float absoluteX, float absoluteY) {
         UiContext owner = context;
         if ((!clipToBounds && children.isEmpty()) || intersectsClip(clip, absoluteX, absoluteY)) {
-            onDraw(renderer, frame);
+            if (paintCache == null) {
+                onDraw(renderer, frame);
+            } else {
+                renderer.drawCached(paintCache, () -> onDraw(renderer, frame));
+            }
         }
         if (context != owner || !visible) {
             return;
@@ -1757,8 +2058,16 @@ public abstract class Widget {
             detach();
         }
         context = newContext;
-        layoutInput = null;
+        resetCaches();
         try {
+            if (bindings != null) {
+                for (String name : List.copyOf(bindings.keySet())) {
+                    WidgetBinding<?> binding = bindings.get(name);
+                    if (binding != null) {
+                        binding.connect();
+                    }
+                }
+            }
             onAttached();
             for (Widget child : childSnapshot()) {
                 if (child.parent == this && context == newContext) {
@@ -1778,7 +2087,7 @@ public abstract class Widget {
     }
 
     final void detach() {
-        if (context == null || detaching) {
+        if (detaching) {
             return;
         }
         detaching = true;
@@ -1793,14 +2102,26 @@ public abstract class Widget {
                     }
                 }
             }
-            try {
-                onDetached();
-            } catch (RuntimeException | Error exception) {
-                failure = recordFailure(failure, exception);
+            if (context != null) {
+                try {
+                    onDetached();
+                } catch (RuntimeException | Error exception) {
+                    failure = recordFailure(failure, exception);
+                }
             }
         } finally {
             context = null;
+            resetCaches();
             detaching = false;
+            if (bindings != null) {
+                for (WidgetBinding<?> binding : List.copyOf(bindings.values())) {
+                    try {
+                        binding.disconnect();
+                    } catch (RuntimeException | Error exception) {
+                        failure = recordFailure(failure, exception);
+                    }
+                }
+            }
         }
         if (failure != null) {
             rethrowFailure(failure);
@@ -1808,7 +2129,7 @@ public abstract class Widget {
     }
 
     final void contextChanged() {
-        layoutInput = null;
+        resetCaches();
         if (context == null) {
             return;
         }
@@ -1908,7 +2229,7 @@ public abstract class Widget {
     }
 
     private void notifyStateChanged() {
-        invalidateLayout();
+        invalidateMeasure();
         if (context != null) {
             context.widgetStateChanged();
         }
@@ -1932,13 +2253,16 @@ public abstract class Widget {
 
     final void setHovered(boolean hovered) {
         this.hovered = hovered;
+        invalidatePaint();
     }
 
     final void setPressed(boolean pressed) {
         this.pressed = pressed;
+        invalidatePaint();
     }
 
     final void setFocused(boolean focused) {
         this.focused = focused;
+        invalidatePaint();
     }
 }

@@ -308,6 +308,7 @@ public class Timeline extends Widget {
             return;
         }
         selectedEntry = next;
+        valueChanged(next);
         if (selectionListener != null) {
             selectionListener.accept(next);
         }

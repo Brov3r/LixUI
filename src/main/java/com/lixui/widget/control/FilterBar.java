@@ -270,8 +270,13 @@ public class FilterBar extends Widget {
     }
 
     private void notifyChange() {
-        if (onChange != null && !silent) {
-            onChange.accept(filterState());
+        if (silent) {
+            return;
+        }
+        State snapshot = filterState();
+        valueChanged(snapshot);
+        if (onChange != null) {
+            onChange.accept(snapshot);
         }
     }
 

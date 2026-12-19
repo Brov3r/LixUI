@@ -354,6 +354,9 @@ public class ColorPicker extends PickerField {
     }
 
     private void notifyChange(int before, int after) {
+        if (before != after) {
+            valueChanged(color());
+        }
         if (before != after && onChange != null) {
             onChange.accept(color());
         }

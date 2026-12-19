@@ -692,6 +692,7 @@ public class RangeSlider extends Widget {
         }
         lowValue = quantizedLow;
         highValue = quantizedHigh;
+        valueChanged(range());
         if (onChange != null) {
             onChange.accept(range());
         }

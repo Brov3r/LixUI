@@ -1,5 +1,7 @@
 package com.lixui.widget.control;
 
+import com.lixui.Subscription;
+import com.lixui.widget.Command;
 import com.lixui.widget.Panel;
 import com.lixui.widget.FrameInfo;
 import com.lixui.widget.LayoutConstraints;
@@ -40,6 +42,9 @@ public class Button extends Panel {
 
     private String text;
     private Runnable action;
+    private Subscription commandBinding;
+    private Command.State localState;
+    private Runnable localAction;
     private Texture icon;
     private float iconSize = DEFAULT_ICON_SIZE;
     private ImageStyle iconStyle = ImageStyle.ICON;
@@ -83,7 +88,10 @@ public class Button extends Panel {
      * @throws NullPointerException if {@code text} is null
      */
     public final void setText(String text) {
-        this.text = Objects.requireNonNull(text, "text");
+        if (!this.text.equals(Objects.requireNonNull(text, "text"))) {
+            this.text = text;
+            invalidateMeasure();
+        }
     }
 
     /**
@@ -101,7 +109,37 @@ public class Button extends Panel {
      * @param action action to run, or null to clear it
      */
     public final void setOnAction(Runnable action) {
+        setCommand(null);
         this.action = action;
+    }
+
+    /**
+     * Follows a command's title, icon and availability. Removing the command restores
+     * the previous presentation and action. Setting a local action also removes the command.
+     *
+     * @param command shared action or null to restore the local button
+     */
+    public final void setCommand(Command command) {
+        if (commandBinding != null) {
+            commandBinding.close();
+            commandBinding = null;
+            action = localAction;
+            applyState(localState);
+            localState = null;
+            localAction = null;
+        }
+        if (command != null) {
+            localState = new Command.State(text, icon, isEnabled(), null);
+            localAction = action;
+            action = command;
+            commandBinding = bind("command", command.state(), this::applyState);
+        }
+    }
+
+    private void applyState(Command.State state) {
+        setText(state.label());
+        setIcon(state.icon());
+        setEnabled(state.enabled());
     }
 
     /**
@@ -119,7 +157,10 @@ public class Button extends Panel {
      * @param icon icon texture, or null to clear it
      */
     public final void setIcon(Texture icon) {
-        this.icon = icon;
+        if (this.icon != icon) {
+            this.icon = icon;
+            invalidateMeasure();
+        }
     }
 
     /**
@@ -142,6 +183,7 @@ public class Button extends Panel {
             throw new IllegalArgumentException("Icon size must be finite and positive.");
         }
         this.iconSize = iconSize;
+        invalidateMeasure();
     }
 
     /**
@@ -164,6 +206,7 @@ public class Button extends Panel {
         this.iconHoverTint = null;
         this.iconPressedTint = null;
         this.iconDisabledTint = null;
+        invalidatePaint();
     }
 
     /**
@@ -180,6 +223,7 @@ public class Button extends Panel {
         iconHoverTint = hovered;
         iconPressedTint = pressed;
         iconDisabledTint = disabled;
+        invalidatePaint();
     }
 
     /**
@@ -200,6 +244,7 @@ public class Button extends Panel {
      */
     public final void setIconStyle(ImageStyle iconStyle) {
         this.iconStyle = Objects.requireNonNull(iconStyle, "iconStyle");
+        invalidatePaint();
     }
 
     /**

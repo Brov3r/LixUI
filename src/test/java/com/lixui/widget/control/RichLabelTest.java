@@ -33,6 +33,35 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RichLabelTest {
+    @Test
+    void joinsDecoratedSpacesAndSnapsBothLinesAtFractionalDensity() {
+        TestBackend backend = new TestBackend();
+        try (WidgetManager manager = manager(backend)) {
+            manager.resize(new Viewport(1000, 750, 800, 600));
+            Font base = font(manager, 16, FontStyle.REGULAR);
+            manager.setDefaultFont(base);
+            RichLabel label = new RichLabel();
+            label.setAutoSize(false);
+            label.setBounds(new Rect(3.2f, 4.3f, 200, 80));
+            label.add("two words\nnext", Color.WHITE, FontStyle.BOLD_ITALIC,
+                    TextDecoration.UNDERLINE_AND_STRIKETHROUGH);
+            manager.add(label);
+            manager.render();
+            var rules = backend.lastDrawList().commands().stream()
+                    .filter(RoundedRectCommand.class::isInstance).map(DrawCommand::bounds).toList();
+            assertEquals(4, rules.size());
+            assertEquals(base.measure("two words").width(), rules.getFirst().width(), 0.81f);
+            for (Rect rule : rules) {
+                assertEquals(Math.round(rule.y() * 1.25f), rule.y() * 1.25f, 0.001f);
+                assertEquals(1, rule.height() * 1.25f, 0.001f);
+            }
+            assertTrue(rules.getFirst().y() > rules.get(1).y());
+            assertTrue(rules.get(3).y() > rules.getFirst().y());
+            assertEquals(3, backend.created().size());
+        }
+        assertEquals(backend.created().size(), backend.destroyed().size());
+    }
+
     private static final Viewport VIEWPORT = TestViewports.LOGICAL;
 
     @Test

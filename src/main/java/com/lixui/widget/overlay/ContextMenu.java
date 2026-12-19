@@ -1,5 +1,6 @@
 package com.lixui.widget.overlay;
 
+import com.lixui.widget.Command;
 import com.lixui.geometry.Rect;
 import com.lixui.graphics.Color;
 import com.lixui.graphics.Paint;
@@ -1062,6 +1063,20 @@ public class ContextMenu extends Widget implements ContextMenuHandle {
      * A context menu row, separator or submenu container.
      */
     public static final class Item {
+        private Command command;
+
+        /**
+         * Uses a shared command for the title, icon, shortcut, availability and action.
+         *
+         * @param command command to display, or null to restore local item settings
+         * @throws IllegalStateException if a separator is assigned a command
+         */
+        public void setCommand(Command command) {
+            if (isSeparator() && command != null) {
+                throw new IllegalStateException("Separators cannot execute commands.");
+            }
+            this.command = command;
+        }
         private String label;
         private Texture icon;
         private String shortcut = "";
@@ -1113,7 +1128,7 @@ public class ContextMenu extends Widget implements ContextMenuHandle {
          * @return the label, never null
          */
         public String label() {
-            return label;
+            return command == null ? label : command.state().get().label();
         }
 
         /**
@@ -1132,7 +1147,7 @@ public class ContextMenu extends Widget implements ContextMenuHandle {
          * @return the caller-owned icon, or null when the item has no icon
          */
         public Texture icon() {
-            return icon;
+            return command == null ? icon : command.state().get().icon();
         }
 
         /**
@@ -1150,7 +1165,7 @@ public class ContextMenu extends Widget implements ContextMenuHandle {
          * @return the shortcut text, never null
          */
         public String shortcut() {
-            return shortcut;
+            return command == null ? shortcut : Objects.toString(command.state().get().shortcut(), "");
         }
 
         /**
@@ -1168,7 +1183,7 @@ public class ContextMenu extends Widget implements ContextMenuHandle {
          * @return the action, or null when the item does nothing
          */
         public Runnable action() {
-            return action;
+            return command == null ? action : command;
         }
 
         /**
@@ -1186,7 +1201,7 @@ public class ContextMenu extends Widget implements ContextMenuHandle {
          * @return true when the item can be activated
          */
         public boolean isEnabled() {
-            return enabled;
+            return enabled && (command == null || command.state().get().enabled());
         }
 
         /**

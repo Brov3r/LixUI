@@ -464,8 +464,10 @@ public class TagInput extends Panel {
     }
 
     private void notifyTagsChanged() {
+        List<String> snapshot = tags();
+        valueChanged(snapshot);
         if (onTagsChanged != null) {
-            onTagsChanged.accept(List.copyOf(tags));
+            onTagsChanged.accept(snapshot);
         }
     }
 

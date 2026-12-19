@@ -239,6 +239,7 @@ public class DatePicker extends PickerField {
             grid.setState(displayedMonth, next, locale);
             updateHeader();
         }
+        valueChanged(next);
         if (onChange != null) {
             onChange.accept(next);
         }

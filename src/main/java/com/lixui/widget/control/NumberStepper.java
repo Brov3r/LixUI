@@ -439,6 +439,7 @@ public class NumberStepper extends Input {
     }
 
     private void notifyChange() {
+        valueChanged(value);
         if (onValueChange != null) {
             onValueChange.accept(value);
         }

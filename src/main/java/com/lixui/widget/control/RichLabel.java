@@ -3,7 +3,6 @@ package com.lixui.widget.control;
 import com.lixui.widget.Widget;
 import com.lixui.widget.FrameInfo;
 import com.lixui.widget.LayoutConstraints;
-import com.lixui.geometry.Rect;
 import com.lixui.geometry.Size;
 import com.lixui.graphics.Color;
 import com.lixui.render.RenderManager;
@@ -27,7 +26,6 @@ import java.util.Objects;
  * its content and inherits the default font and text color from the widget tree.
  */
 public final class RichLabel extends Widget {
-    private static final float STRIKE_RATIO = 0.3f;
 
     private final List<Span> spans = new ArrayList<>();
     private FontFamily fontFamily;
@@ -110,6 +108,7 @@ public final class RichLabel extends Widget {
     public RichLabel add(Span span) {
         spans.add(Objects.requireNonNull(span, "span"));
         layoutRevision++;
+        invalidateMeasure();
         return this;
     }
 
@@ -119,6 +118,7 @@ public final class RichLabel extends Widget {
     public void clear() {
         spans.clear();
         layoutRevision++;
+        invalidateMeasure();
     }
 
     /**
@@ -149,6 +149,7 @@ public final class RichLabel extends Widget {
     public void setFontFamily(FontFamily fontFamily) {
         this.fontFamily = fontFamily;
         layoutRevision++;
+        invalidateMeasure();
     }
 
     /**
@@ -168,6 +169,7 @@ public final class RichLabel extends Widget {
     public void setWrap(boolean wrap) {
         this.wrap = wrap;
         layoutRevision++;
+        invalidateMeasure();
     }
 
     /**
@@ -190,6 +192,7 @@ public final class RichLabel extends Widget {
     public void setAlignment(HorizontalAlignment alignment) {
         this.horizontal = Objects.requireNonNull(alignment, "alignment");
         layoutRevision++;
+        invalidateMeasure();
     }
 
     /**
@@ -209,6 +212,7 @@ public final class RichLabel extends Widget {
      */
     public void setVerticalAlignment(VerticalAlignment alignment) {
         this.vertical = Objects.requireNonNull(alignment, "alignment");
+        invalidatePaint();
     }
 
     /**
@@ -304,22 +308,25 @@ public final class RichLabel extends Widget {
 
     private static void drawDecorations(RenderManager renderer, Line line, float left, float top) {
         float x = left;
-        for (Token token : line.tokens()) {
-            TextDecoration decoration = token.decoration();
-            if (!token.whitespace() && decoration != TextDecoration.NONE) {
-                float thickness = Math.max(1, token.font().pixelSize() * 0.07f);
-                float underlineGap = Math.max(1, token.font().pixelSize() * 0.1f);
-                float baseline = top + line.ascent();
-                if (decoration.hasUnderline()) {
-                    renderer.rect(new Rect(x, baseline + underlineGap, token.width(), thickness),
-                            token.color());
-                }
-                if (decoration.hasStrikethrough()) {
-                    renderer.rect(new Rect(x, baseline - token.font().ascent() * STRIKE_RATIO,
-                            token.width(), thickness), token.color());
-                }
-            }
+        List<Token> tokens = line.tokens();
+        for (int i = 0; i < tokens.size(); ) {
+            Token token = tokens.get(i++);
+            float start = x;
             x += token.width();
+            if (token.decoration() == TextDecoration.NONE) {
+                continue;
+            }
+            while (i < tokens.size()) {
+                Token next = tokens.get(i);
+                if (token.decoration() != next.decoration() || token.font() != next.font()
+                        || !token.color().equals(next.color())) {
+                    break;
+                }
+                x += next.width();
+                i++;
+            }
+            renderer.textDecoration(token.font(), token.decoration(), start, top + line.ascent(),
+                    x - start, token.color());
         }
     }
 
@@ -415,7 +422,11 @@ public final class RichLabel extends Widget {
         if (span.font() != null) {
             return span.font();
         }
-        return fontFamily != null ? fontFamily.resolve(span.fontStyle()) : inherited;
+        if (fontFamily != null) {
+            return fontFamily.resolve(span.fontStyle());
+        }
+        return inherited != null && span.fontStyle() != FontStyle.REGULAR && context() != null
+                ? context().styledFont(inherited, span.fontStyle()) : inherited;
     }
 
     private Color defaultColor() {

@@ -481,6 +481,7 @@ public class Pagination extends Widget {
     }
 
     private void notifyChange() {
+        valueChanged(page);
         if (onChange != null) {
             onChange.accept(page);
         }

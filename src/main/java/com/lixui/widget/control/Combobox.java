@@ -350,6 +350,7 @@ public class Combobox extends FilterableSelect {
     }
 
     private void notifyChange() {
+        valueChanged(selectedOption());
         if (onChange != null) {
             onChange.accept(selectedOption());
         }

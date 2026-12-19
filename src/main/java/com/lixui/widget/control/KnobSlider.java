@@ -426,6 +426,7 @@ public class KnobSlider extends Widget {
             return;
         }
         value = quantized;
+        valueChanged(value);
         if (onChange != null) {
             onChange.accept(value);
         }

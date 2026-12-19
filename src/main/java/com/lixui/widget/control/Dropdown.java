@@ -142,6 +142,7 @@ public class Dropdown extends PopupSelect {
     }
 
     private void notifyChange() {
+        valueChanged(selectedOption());
         if (onChange != null) {
             onChange.accept(selectedOption());
         }

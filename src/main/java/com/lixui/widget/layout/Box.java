@@ -79,7 +79,7 @@ public abstract class Box extends LayoutContainer {
             throw new IllegalArgumentException("Box gap must be finite and non-negative.");
         }
         this.gap = gap;
-        invalidateLayout();
+        invalidateMeasure();
     }
 
     /**

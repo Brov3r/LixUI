@@ -1,5 +1,7 @@
 package com.lixui.widget.control;
 
+import com.lixui.Subscription;
+import com.lixui.binding.Property;
 import com.lixui.widget.Widget;
 import com.lixui.widget.FrameInfo;
 import com.lixui.widget.LayoutConstraints;
@@ -127,6 +129,17 @@ public class Slider extends Widget {
      */
     public final float value() {
         return value;
+    }
+
+    /**
+     * Follows the model and writes slider edits back after quantization.
+     *
+     * @param model property containing values in the slider range
+     * @return registration to disconnect both directions
+     * @throws NullPointerException if the model or its value is null
+     */
+    public final Subscription bindValue(Property<Float> model) {
+        return bindBidirectional("value", model, this::value, this::setValue);
     }
 
     /**
@@ -551,6 +564,7 @@ public class Slider extends Widget {
             return;
         }
         value = quantized;
+        valueChanged(value);
         if (onChange != null) {
             onChange.accept(value);
         }

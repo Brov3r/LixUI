@@ -58,6 +58,7 @@ public final class WidgetManager implements AutoCloseable {
     private final InputState input;
     private final RenderManager renderer;
     private final UiContext context;
+    private final CommandRegistry commands = new CommandRegistry();
     private final List<Widget> widgets = new ArrayList<>();
     private final List<Widget> overlays = new ArrayList<>();
     private final List<Widget> widgetView = Collections.unmodifiableList(widgets);
@@ -114,6 +115,7 @@ public final class WidgetManager implements AutoCloseable {
     public WidgetManager(InputState input, RenderBackend backend, UiPlatform platform) {
         this.input = Objects.requireNonNull(input, "input");
         renderer = new RenderManager(Objects.requireNonNull(backend, "backend"));
+        renderer.setScaleAwareRasterization(true);
         context = new UiContext(renderer, Objects.requireNonNull(platform, "platform"), this);
     }
 
@@ -133,6 +135,16 @@ public final class WidgetManager implements AutoCloseable {
      */
     public UiContext context() {
         return context;
+    }
+
+    /**
+     * Returns global commands for this UI. Focused controls take precedence; modal windows
+     * and controls reserving keyboard input suppress global shortcuts.
+     *
+     * @return this manager's independent command registry
+     */
+    public CommandRegistry commands() {
+        return commands;
     }
 
     /**
@@ -970,10 +982,15 @@ public final class WidgetManager implements AutoCloseable {
         if (!windowFocused && !(event instanceof FocusChanged)) {
             return false;
         }
+        if ((event instanceof KeyPressed || event instanceof KeyReleased
+                || event instanceof CharTyped || event instanceof TextComposition)
+                && intercept(focused, event)) {
+            return true;
+        }
         switch (event) {
             case PointerMoved moved -> {
                 if (finite(moved.x(), moved.y())) {
-                    pointerMoved(moved.x(), moved.y());
+                    pointerMoved(moved);
                 }
             }
             case PointerEntered entered -> {
@@ -1009,7 +1026,7 @@ public final class WidgetManager implements AutoCloseable {
                     focusNext(!pressed.modifiers().shift());
                     return focused != null;
                 }
-                return consumed;
+                return consumed || !hasModal() && !keyboardReserved() && commands.handle(pressed);
             }
             case KeyReleased released -> {
                 if (focused != null) {
@@ -1058,7 +1075,14 @@ public final class WidgetManager implements AutoCloseable {
         updateHover();
     }
 
-    private void pointerMoved(float x, float y) {
+    private static boolean intercept(Widget target, InputEvent event) {
+        return target != null && target.observes(WidgetInputEvent.class)
+                && new WidgetInputEvent(target, event).dispatch();
+    }
+
+    private void pointerMoved(PointerMoved moved) {
+        float x = moved.x();
+        float y = moved.y();
         if (pointerExited) {
             return;
         }
@@ -1066,6 +1090,9 @@ public final class WidgetManager implements AutoCloseable {
         pointerY = y;
         pointerInside = true;
         Widget target = updateHover();
+        if (intercept(target, moved)) {
+            return;
+        }
         if (captures.isEmpty()) {
             if (target != null) {
                 bubblePointerMove(target, x, y, null);
@@ -1077,7 +1104,8 @@ public final class WidgetManager implements AutoCloseable {
             bubblePointerMove(target, x, y, delivered);
         }
         for (Widget widget : List.copyOf(captures.values())) {
-            if (!delivered.contains(widget) && isAttached(widget) && isInteractive(widget)) {
+            if (!delivered.contains(widget) && isAttached(widget) && isInteractive(widget)
+                    && !intercept(widget, moved)) {
                 bubblePointerMove(widget, x, y, delivered);
             }
         }
@@ -1097,6 +1125,9 @@ public final class WidgetManager implements AutoCloseable {
         if (target == null) {
             resetClickSequence();
             focus(null);
+            return;
+        }
+        if (intercept(target, pressed) || !isInteractive(target)) {
             return;
         }
         if (pressed.button() == MouseButton.RIGHT
@@ -1164,6 +1195,10 @@ public final class WidgetManager implements AutoCloseable {
         }
         boolean clicked = false;
         try {
+            if (intercept(target, released)) {
+                target.onPointerCaptureCancelled(released.button());
+                return;
+            }
             bubblePointerRelease(target, released);
             if (state != null && isAttached(target) && isInteractive(target)) {
                 if (state.dragging) {
@@ -1197,7 +1232,7 @@ public final class WidgetManager implements AutoCloseable {
         pointerX = scrolled.x();
         pointerY = scrolled.y();
         Widget target = updateHover();
-        if (target != null) {
+        if (target != null && !intercept(target, scrolled)) {
             bubblePointerScroll(target, scrolled);
         }
         // An exhausted scroll range may bubble to another panel, never to the game.
@@ -1321,7 +1356,9 @@ public final class WidgetManager implements AutoCloseable {
                 && eventTime - lastClickTime <= DOUBLE_CLICK_SECONDS
                 && distance(lastClickX, lastClickY, pointerX, pointerY) <= CLICK_SLOP;
         if (doubleClick) {
-            bubbleDoubleClick(target, pointerX, pointerY, button, modifiers);
+            if (!interceptClick(target, button, modifiers, 2)) {
+                bubbleDoubleClick(target, pointerX, pointerY, button, modifiers);
+            }
             lastClickTarget = null;
             lastClickButton = null;
             lastClickTime = Double.NEGATIVE_INFINITY;
@@ -1332,7 +1369,14 @@ public final class WidgetManager implements AutoCloseable {
         lastClickTime = eventTime;
         lastClickX = pointerX;
         lastClickY = pointerY;
-        bubbleClick(target, pointerX, pointerY, button, modifiers);
+        if (!interceptClick(target, button, modifiers, 1)) {
+            bubbleClick(target, pointerX, pointerY, button, modifiers);
+        }
+    }
+
+    private boolean interceptClick(Widget target, MouseButton button, Modifiers modifiers, int count) {
+        return target.observes(ClickEvent.class)
+                && new ClickEvent(target, pointerX, pointerY, button, modifiers, count).dispatch();
     }
 
     private void focusChanged(boolean focusedWindow) {

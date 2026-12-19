@@ -326,6 +326,7 @@ public class MultiSelectCombo extends FilterableSelect {
     }
 
     private void notifyChange(SelectOption option, boolean checked) {
+        valueChanged(selectedOptions());
         if (onChange != null) {
             onChange.accept(option, checked);
         }

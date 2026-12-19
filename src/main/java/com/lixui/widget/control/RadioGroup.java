@@ -219,6 +219,9 @@ public class RadioGroup extends LayoutContainer {
 
     private void notifyChange(RadioBox option) {
         int index = options.indexOf(option);
+        if (index >= 0) {
+            valueChanged(index);
+        }
         if (index >= 0 && onChange != null) {
             onChange.accept(index);
         }

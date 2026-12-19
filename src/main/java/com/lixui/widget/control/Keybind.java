@@ -542,6 +542,7 @@ public final class Keybind extends Panel {
     }
 
     private void notifyChanged() {
+        valueChanged(binding);
         if (onChange != null) {
             onChange.accept(binding);
         }

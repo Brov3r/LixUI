@@ -312,6 +312,7 @@ public class SegmentedButton extends Panel {
     }
 
     private void notifySelection(int index) {
+        valueChanged(index);
         if (onSelectionChange != null) {
             onSelectionChange.accept(index);
         }

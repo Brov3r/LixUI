@@ -332,6 +332,7 @@ public class UnitInput extends Widget {
     }
 
     private void notifyChange() {
+        valueChanged(value);
         if (onChange != null) {
             onChange.accept(value);
         }

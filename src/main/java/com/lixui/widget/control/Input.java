@@ -1,5 +1,7 @@
 package com.lixui.widget.control;
 
+import com.lixui.Subscription;
+import com.lixui.binding.Property;
 import com.lixui.geometry.Point;
 import com.lixui.geometry.Rect;
 import com.lixui.geometry.Size;
@@ -125,6 +127,17 @@ public class Input extends Panel {
      */
     public final String text() {
         return formattedText();
+    }
+
+    /**
+     * Synchronizes formatted text with a model initialized by the application.
+     *
+     * @param model property containing non-null text
+     * @return registration to disconnect both directions
+     * @throws NullPointerException if the model or its value is null
+     */
+    public final Subscription bindText(Property<String> model) {
+        return bindBidirectional("text", model, this::text, this::setText);
     }
 
     /**
@@ -949,7 +962,12 @@ public class Input extends Panel {
         return true;
     }
 
-    final boolean composing() {
+    /**
+     * Reports whether an input method is editing provisional text.
+     *
+     * @return true while preedit text is active
+     */
+    protected final boolean composing() {
         return !preedit.isEmpty();
     }
 
@@ -1402,7 +1420,7 @@ public class Input extends Panel {
      *
      * @return the display text
      */
-    protected final String displayText() {
+    protected String displayText() {
         String display = formatText(secret);
         if (!composing()) {
             return display;
@@ -1565,7 +1583,7 @@ public class Input extends Panel {
      * @param rawIndex UTF-16 index in the stored value
      * @return the UTF-16 index in the display text
      */
-    protected final int displayIndexForRaw(int rawIndex) {
+    protected int displayIndexForRaw(int rawIndex) {
         int clamped = clampIndex(rawIndex);
         if (maskSlots.isEmpty()) {
             return secret ? text.codePointCount(0, clamped) : clamped;
@@ -1596,7 +1614,7 @@ public class Input extends Panel {
      * @param displayIndex UTF-16 index in the display text
      * @return the closest UTF-16 index in the stored value
      */
-    protected final int rawIndexForDisplay(int displayIndex) {
+    protected int rawIndexForDisplay(int displayIndex) {
         int limit = displayText().length();
         int index = Math.clamp(displayIndex, 0, limit);
         if (maskSlots.isEmpty()) {
@@ -1853,12 +1871,17 @@ public class Input extends Panel {
     protected void onTextChanged() {
     }
 
+    void invalidateDocument() {
+    }
+
     private void notifyChange() {
         boundaries = null;
         // An insertion can join the preceding and following symbols into one grapheme.
         caret = graphemeEnd(caret);
         anchor = graphemeEnd(anchor);
-        invalidateLayout();
+        invalidateDocument();
+        invalidateMeasure();
+        valueChanged(text());
         if (onChange != null) {
             onChange.accept(text());
         }
@@ -1906,6 +1929,9 @@ public class Input extends Panel {
         }
         // JDK 25's default preceding() can return DONE at the final boundary
         // when a previous lookup already positioned the iterator there.
+        if (simpleBoundary(position - 1)) {
+            return position - 1;
+        }
         BreakIterator iterator = characterBoundaries();
         iterator.following(position - 1);
         return iterator.previous();
@@ -1916,13 +1942,16 @@ public class Input extends Panel {
         if (position >= text.length()) {
             return text.length();
         }
+        if (simpleBoundary(position + 1)) {
+            return position + 1;
+        }
         int next = characterBoundaries().following(position);
         return next == BreakIterator.DONE ? text.length() : next;
     }
 
     private int graphemeStart(int index) {
         int position = clampIndex(index);
-        if (position == 0 || position == text.length() || characterBoundaries().isBoundary(position)) {
+        if (simpleBoundary(position) || characterBoundaries().isBoundary(position)) {
             return position;
         }
         return characterBoundaries().preceding(position);
@@ -1961,8 +1990,18 @@ public class Input extends Panel {
         return graphemeEnd(rawIndexForDisplay(displayIndex));
     }
 
+    private boolean simpleBoundary(int index) {
+        if (index == 0 || index == text.length()) {
+            return true;
+        }
+        // Adjacent ASCII units only join across a CRLF pair.
+        char before = text.charAt(index - 1);
+        char after = text.charAt(index);
+        return before < 128 && after < 128 && !(before == '\r' && after == '\n');
+    }
+
     private int graphemeEnd(int index) {
-        if (index == 0 || index == text.length() || characterBoundaries().isBoundary(index)) {
+        if (simpleBoundary(index) || characterBoundaries().isBoundary(index)) {
             return index;
         }
         return nextIndex(index);

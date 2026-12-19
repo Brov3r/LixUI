@@ -279,8 +279,30 @@ public class QueryBuilder extends Widget {
         if (updating) {
             return;
         }
+        State snapshot = new State(rules(), combinator);
+        valueChanged(snapshot);
         if (onChange != null) {
-            onChange.accept(rules(), combinator);
+            onChange.accept(snapshot.rules(), snapshot.combinator());
+        }
+    }
+
+    /**
+     * Snapshot delivered to value change listeners after a query edit.
+     *
+     * @param rules conditions in display order
+     * @param combinator logical operation applied to the conditions
+     */
+    public record State(List<Rule> rules, Combinator combinator) {
+        /**
+         * Copies the conditions for subsequent observation.
+         *
+         * @param rules conditions in display order
+         * @param combinator logical operation applied to the conditions
+         * @throws NullPointerException if a condition or argument is null
+         */
+        public State {
+            rules = List.copyOf(rules);
+            Objects.requireNonNull(combinator, "combinator");
         }
     }
 

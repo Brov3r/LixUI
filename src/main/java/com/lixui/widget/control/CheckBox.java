@@ -1,5 +1,7 @@
 package com.lixui.widget.control;
 
+import com.lixui.Subscription;
+import com.lixui.binding.Property;
 import com.lixui.widget.Panel;
 import com.lixui.widget.FrameInfo;
 import com.lixui.widget.LayoutConstraints;
@@ -111,6 +113,17 @@ public class CheckBox extends Panel {
      */
     public final boolean isChecked() {
         return checked;
+    }
+
+    /**
+     * Synchronizes selection with the model subject to toggle group limits.
+     *
+     * @param model property containing the desired selection
+     * @return registration to disconnect both directions
+     * @throws NullPointerException if the model or its value is null
+     */
+    public final Subscription bindChecked(Property<Boolean> model) {
+        return bindBidirectional("checked", model, this::isChecked, this::setChecked);
     }
 
     /**
@@ -694,6 +707,7 @@ public class CheckBox extends Panel {
         if (animationRate == 0) {
             checkedAmount = checked ? 1 : 0;
         }
+        valueChanged(checked);
         if (onChange != null) {
             onChange.accept(checked);
         }
