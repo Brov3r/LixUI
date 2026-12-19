@@ -17,7 +17,7 @@ final class VisualLine {
     private final boolean rightToLeft;
     private final float[] positions;
 
-    VisualLine(String text, int start, int end, Bidi bidi, Font font) {
+    VisualLine(String text, int start, int end, Bidi bidi, Font font, DynamicAtlas shaping) {
         this.start = start;
         this.end = end;
         rightToLeft = !bidi.baseIsLeftToRight();
@@ -27,12 +27,12 @@ final class VisualLine {
         for (int i = 0, next = iterator.next(); next != BreakIterator.DONE; i = next, next = iterator.next()) {
             int level = bidi.getLevelAt(i);
             String value = cluster(text, i, next, font);
-            if ((level & 1) != 0 && value.length() == 1) {
-                value = mirror(value);
-            }
             logical.add(new Cell(start + i, Math.min(start + next, end), value, level));
         }
         cells = logical.toArray(Cell[]::new);
+        if (shaping != null) {
+            HarfBuzzLayout.shape(cells, shaping);
+        }
         if (!bidi.isLeftToRight() && cells.length > 0) {
             byte[] levels = new byte[cells.length];
             for (int i = 0; i < cells.length; i++) {
@@ -191,6 +191,8 @@ final class VisualLine {
         private final int end;
         private final String text;
         private final int level;
+        private List<HarfBuzzLayout.Item> items;
+        private float advance;
         private float left;
         private float right;
 
@@ -202,7 +204,32 @@ final class VisualLine {
         }
 
         String text() {
+            return !shaped() && (level & 1) != 0 && text.length() == 1 ? mirror(text) : text;
+        }
+
+        String logicalText() {
             return text;
+        }
+
+        int level() {
+            return level;
+        }
+
+        void shape(float width, List<HarfBuzzLayout.Item> glyphs) {
+            advance = width;
+            items = glyphs;
+        }
+
+        boolean shaped() {
+            return items != null;
+        }
+
+        float advance() {
+            return advance;
+        }
+
+        List<HarfBuzzLayout.Item> items() {
+            return items;
         }
 
         int start() {
@@ -212,6 +239,8 @@ final class VisualLine {
         void place(float before, float after) {
             left = before;
             right = after;
+            // TextLayout now owns the quads. Navigation only needs cell ranges and positions.
+            items = null;
         }
     }
 }

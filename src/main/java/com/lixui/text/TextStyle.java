@@ -19,6 +19,18 @@ public record TextStyle(float maxWidth, float lineHeight, int maxLines, TextOver
     /** The default single-line text style aligned to the top-left corner. */
     public static final TextStyle DEFAULT = new TextStyle(
             0, 0, 0, TextOverflow.CLIP, HorizontalAlignment.LEFT, VerticalAlignment.TOP);
+    private static final TextStyle[][] ALIGNED = alignedStyles();
+
+    private static TextStyle[][] alignedStyles() {
+        var result = new TextStyle[HorizontalAlignment.values().length][VerticalAlignment.values().length];
+        for (var horizontal : HorizontalAlignment.values()) {
+            for (var vertical : VerticalAlignment.values()) {
+                result[horizontal.ordinal()][vertical.ordinal()] =
+                        new TextStyle(0, 0, 0, TextOverflow.CLIP, horizontal, vertical);
+            }
+        }
+        return result;
+    }
 
     /**
      * Creates text layout options.
@@ -56,6 +68,6 @@ public record TextStyle(float maxWidth, float lineHeight, int maxLines, TextOver
      * @throws NullPointerException if an alignment is null
      */
     public static TextStyle of(HorizontalAlignment horizontal, VerticalAlignment vertical) {
-        return new TextStyle(0, 0, 0, TextOverflow.CLIP, horizontal, vertical);
+        return ALIGNED[horizontal.ordinal()][vertical.ordinal()];
     }
 }

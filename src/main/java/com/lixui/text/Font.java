@@ -8,11 +8,13 @@ import org.lwjgl.stb.STBTruetype;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.system.MemoryStack;
 
+import java.lang.ref.Reference;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.text.Bidi;
 import java.text.BreakIterator;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -36,7 +38,9 @@ public final class Font {
     private static final int[] DEFAULT_CODEPOINTS = buildDefaultCodepoints();
 
     private final ImageData atlas;
+    private FontData source;
     private DynamicAtlas dynamic;
+    private boolean indexed;
     private final float pixelSize;
     private final float ascent;
     private final float descent;
@@ -96,8 +100,8 @@ public final class Font {
     }
 
     /**
-     * Rasterizes a font at the supplied pixel size with the default character set.
-     * The default set covers printable ASCII, Latin-1 and Cyrillic plus common punctuation.
+     * Rasterizes the default set and loads further Unicode pages on demand up to 8 MiB.
+     * Supply an explicit code point array to keep a fixed atlas.
      *
      * @param data font data
      * @param pixelSize requested line size in logical UI units
@@ -106,11 +110,11 @@ public final class Font {
      * @throws IllegalArgumentException if the size is invalid or the data has no TrueType outlines
      */
     public static Font load(FontData data, float pixelSize) {
-        return load(data, pixelSize, DEFAULT_CODEPOINTS, FontStyle.REGULAR, 0);
+        return load(data, pixelSize, FontStyle.REGULAR, 0);
     }
 
     /**
-     * Rasterizes a font at the supplied pixel size with the default character set and letter spacing.
+     * Creates a dynamic font with the default page and the specified letter spacing.
      *
      * @param data font data
      * @param pixelSize requested line size in logical UI units
@@ -121,11 +125,11 @@ public final class Font {
      *                                  TrueType outlines
      */
     public static Font load(FontData data, float pixelSize, float letterSpacing) {
-        return load(data, pixelSize, DEFAULT_CODEPOINTS, FontStyle.REGULAR, letterSpacing);
+        return load(data, pixelSize, FontStyle.REGULAR, letterSpacing);
     }
 
     /**
-     * Rasterizes a font with the default character set and a synthetic style.
+     * Creates a dynamic font with the default page and a synthetic style.
      *
      * @param data font data
      * @param pixelSize requested line size in logical UI units
@@ -135,11 +139,11 @@ public final class Font {
      * @throws IllegalArgumentException if the size is invalid or the data has no TrueType outlines
      */
     public static Font load(FontData data, float pixelSize, FontStyle style) {
-        return load(data, pixelSize, DEFAULT_CODEPOINTS, style, 0);
+        return load(data, pixelSize, style, 0);
     }
 
     /**
-     * Rasterizes a font with the default character set, a synthetic style and letter spacing.
+     * Creates a dynamic font with a synthetic style, letter spacing and an 8 MiB extra page budget.
      *
      * @param data font data
      * @param pixelSize requested line size in logical UI units
@@ -151,7 +155,9 @@ public final class Font {
      *                                  TrueType outlines
      */
     public static Font load(FontData data, float pixelSize, FontStyle style, float letterSpacing) {
-        return load(data, pixelSize, DEFAULT_CODEPOINTS, style, letterSpacing);
+        Font font = bake(data, pixelSize, DEFAULT_CODEPOINTS, style, letterSpacing, true);
+        font.dynamic = new DynamicAtlas(font, data, List.of(), 8L << 20);
+        return font;
     }
 
     /**
@@ -211,6 +217,16 @@ public final class Font {
 
     static Font bake(FontData data, float pixelSize, int[] codepoints,
                      FontStyle style, float letterSpacing, boolean bakeKerning) {
+        return bake(data, pixelSize, codepoints, style, letterSpacing, bakeKerning, false);
+    }
+
+    static Font bake(FontData data, float pixelSize, int[] codepoints,
+                     FontStyle style, float letterSpacing, boolean bakeKerning, boolean indexed) {
+        return bake(data, pixelSize, codepoints, style, letterSpacing, bakeKerning, indexed, false);
+    }
+
+    private static Font bake(FontData data, float pixelSize, int[] codepoints, FontStyle style,
+                             float letterSpacing, boolean bakeKerning, boolean indexed, boolean msdf) {
         Objects.requireNonNull(data, "data");
         Objects.requireNonNull(codepoints, "codepoints");
         Objects.requireNonNull(style, "style");
@@ -258,13 +274,14 @@ public final class Font {
             IntBuffer x1 = stack.mallocInt(1);
             IntBuffer y1 = stack.mallocInt(1);
             for (int codepoint : requested) {
-                if (STBTruetype.stbtt_FindGlyphIndex(info, codepoint) == 0) {
+                int id = indexed ? codepoint : STBTruetype.stbtt_FindGlyphIndex(info, codepoint);
+                if (id == 0) {
                     continue;
                 }
-                STBTruetype.stbtt_GetCodepointHMetrics(info, codepoint, advanceBuffer, bearingBuffer);
-                STBTruetype.stbtt_GetCodepointBitmapBoxSubpixel(
-                        info, codepoint, scale, scale, 0, 0, x0, y0, x1, y1);
-                drafts.add(new GlyphDraft(codepoint, x0.get(0), y0.get(0), x1.get(0), y1.get(0),
+                STBTruetype.stbtt_GetGlyphHMetrics(info, id, advanceBuffer, bearingBuffer);
+                STBTruetype.stbtt_GetGlyphBitmapBoxSubpixel(
+                        info, id, scale, scale, 0, 0, x0, y0, x1, y1);
+                drafts.add(new GlyphDraft(codepoint, id, x0.get(0), y0.get(0), x1.get(0), y1.get(0),
                         advanceBuffer.get(0) * scale));
             }
         }
@@ -297,11 +314,12 @@ public final class Font {
                 minShift = (int) Math.floor(minExact);
                 maxShift = (int) Math.ceil(maxExact);
             }
+            int pad = msdf ? MsdfGlyph.PADDING : 0;
             styled.add(new StyledDraft(draft,
-                    draft.x0() + minShift,
-                    draft.y0(),
-                    rawWidth + (maxShift - minShift) + boldOffset,
-                    rawHeight,
+                    draft.x0() + minShift - pad,
+                    draft.y0() - pad,
+                    rawWidth + (maxShift - minShift) + boldOffset + 2 * pad,
+                    rawHeight + 2 * pad,
                     rawWidth, rawHeight, minShift));
         }
         styled.sort((first, second) -> {
@@ -310,6 +328,9 @@ public final class Font {
         });
 
         Packing packing = pack(styled);
+        if (msdf) {
+            Arrays.fill(packing.pixels(), (byte) 0);
+        }
         Map<Integer, Glyph> glyphs = new HashMap<>();
         List<Glyph> baked = new ArrayList<>(styled.size());
         for (PlacedGlyph placed : packing.placed()) {
@@ -318,8 +339,14 @@ public final class Font {
             int height = draft.height();
             Rect uv = Rect.EMPTY;
             if (width > 0 && height > 0) {
-                rasterize(info, draft, scale, bold, italic, boldOffset,
-                        packing.width(), placed.x(), placed.y(), packing.pixels());
+                if (msdf) {
+                    MsdfGlyph.render(info, draft.raw().id(), scale, italic ? ITALIC_SLANT : 0, boldOffset * 0.45f,
+                            draft.offsetX(), draft.offsetY(), width, height, packing.pixels(),
+                            4 * (placed.y() * packing.width() + placed.x()), 4 * packing.width());
+                } else {
+                    rasterize(info, draft, scale, bold, italic, boldOffset,
+                            packing.width(), placed.x(), placed.y(), packing.pixels());
+                }
                 uv = new Rect(placed.x() / (float) packing.width(),
                         placed.y() / (float) packing.height(),
                         width / (float) packing.width(),
@@ -344,8 +371,12 @@ public final class Font {
             }
         }
 
-        return new Font(new ImageData(packing.width(), packing.height(), packing.pixels()),
+        Font font = new Font(new ImageData(packing.width(), packing.height(), packing.pixels()),
                 pixelSize, ascent, descent, lineHeight, letterSpacing, style, glyphs, kerning);
+        font.source = data;
+        font.indexed = indexed;
+        Reference.reachabilityFence(bytes);
+        return font;
     }
 
     static void initialize(STBTTFontinfo info, ByteBuffer bytes) {
@@ -368,9 +399,107 @@ public final class Font {
      * @throws IllegalArgumentException if the size or a font face is invalid
      */
     public static Font loadDynamic(FontData primary, float pixelSize, List<FontData> fallbacks) {
-        Font font = load(primary, pixelSize);
-        font.dynamic = new DynamicAtlas(font, primary, List.copyOf(fallbacks));
+        return loadDynamic(primary, pixelSize, fallbacks, Long.MAX_VALUE);
+    }
+
+    /**
+     * Loads a dynamic font with a fixed budget for additional RGBA pages. Pages that do not fit
+     * are skipped so previously issued layouts stay valid. Preload important text first.
+     *
+     * @param primary preferred face
+     * @param pixelSize positive logical height
+     * @param fallbacks additional faces in lookup order
+     * @param pageBudget maximum extra page bytes, excluding the initial page and source data
+     * @return font with bounded additional Unicode coverage
+     * @throws IllegalArgumentException if the budget is negative or a font argument is invalid
+     */
+    public static Font loadDynamic(FontData primary, float pixelSize, List<FontData> fallbacks, long pageBudget) {
+        if (pageBudget < 0) {
+            throw new IllegalArgumentException("Negative atlas budget.");
+        }
+        Font font = bake(primary, pixelSize, DEFAULT_CODEPOINTS, FontStyle.REGULAR, 0, true);
+        font.dynamic = new DynamicAtlas(font, primary, List.copyOf(fallbacks), pageBudget);
         return font;
+    }
+
+    /**
+     * Loads a dynamic font that uses HarfBuzz for every script, including Latin ligatures.
+     * Glyph substitutions share the additional page budget with ordinary Unicode glyphs.
+     *
+     * @param primary preferred face and source of line metrics
+     * @param pixelSize positive logical height
+     * @param fallbacks ordered alternative faces
+     * @param pageBudget maximum additional atlas bytes
+     * @return dynamic font using full OpenType shaping
+     * @throws IllegalArgumentException if the size, face or budget is invalid
+     * @throws IllegalStateException if HarfBuzz is unavailable
+     */
+    public static Font loadShaped(FontData primary, float pixelSize, List<FontData> fallbacks, long pageBudget) {
+        if (!HarfBuzzLayout.available()) {
+            throw new IllegalStateException("HarfBuzz bindings and natives are required for full shaping.");
+        }
+        Font font = loadDynamic(primary, pixelSize, fallbacks, pageBudget);
+        font.dynamic.enableFullShaping();
+        return font;
+    }
+
+    /**
+     * Bakes missing Unicode pages for a text sample without drawing or uploading them.
+     *
+     * @param sample characters to prepare, including supplementary characters
+     * @return number of distinct supported code points
+     */
+    public int preload(String sample) {
+        return (int) sample.codePoints().distinct().filter(cp -> glyph(cp) != null).count();
+    }
+
+    /**
+     * Bakes pages for an inclusive Unicode range without changing the layout cache.
+     *
+     * @param first starting code point
+     * @param last final code point
+     * @return count of available code points
+     * @throws IllegalArgumentException if the range is reversed or outside Unicode
+     */
+    public int preload(int first, int last) {
+        if (first < 0 || last > Character.MAX_CODE_POINT || last < first) {
+            throw new IllegalArgumentException("Invalid Unicode range.");
+        }
+        int count = 0;
+        for (int cp = first; cp <= last; cp++) {
+            if (glyph(cp) != null) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Counts the RGBA data retained in all logical atlas pages.
+     *
+     * @return base and dynamic page bytes, excluding renderer scale variants
+     */
+    public long atlasBytes() {
+        return atlas.pixels().length + (dynamic == null ? 0L : dynamic.used());
+    }
+
+    /**
+     * Indicates whether additional glyph pages can be loaded on demand.
+     *
+     * @return true if additional Unicode pages are enabled
+     */
+    public boolean isDynamic() {
+        return dynamic != null;
+    }
+
+    /**
+     * Checks whether a run can be drawn from the initial page alone.
+     *
+     * @param run glyphs from this font
+     * @return false when the run also references dynamically allocated pages
+     */
+    public boolean usesBaseAtlas(List<TextGlyph> run) {
+        return dynamic == null || dynamic.usesBaseAtlas(run);
     }
 
     /**
@@ -382,7 +511,64 @@ public final class Font {
      */
     public ImageData atlas(TextGlyph glyph) {
         Objects.requireNonNull(glyph, "glyph");
-        return dynamic == null ? atlas : dynamic.image(glyph.uv());
+        return dynamic == null ? atlas : dynamic.page(glyph.uv()).atlas;
+    }
+
+    /**
+     * Bitmap page for a physical scale, indexed by original layout UVs.
+     * Each replacement glyph's offsets are corrections to the original logical bounds.
+     *
+     * @param image physical-resolution coverage
+     * @param replacements logical bounds corrections and new UVs
+     */
+    public record RasterPage(ImageData image, Map<Rect, Glyph> replacements) {
+    }
+
+    /**
+     * Rasterizes the original outline page at a new pixel height, retaining logical pen
+     * positions, line breaks and baseline. The caller can cache the result per atlas page.
+     *
+     * @param sample layout glyph identifying the page
+     * @param height positive rasterization height in framebuffer pixels
+     * @return physical page and glyph mappings
+     * @throws IllegalArgumentException if the height is invalid or the atlas is too large
+     */
+    public RasterPage rasterPage(TextGlyph sample, float height) {
+        Font page = dynamic == null ? this : dynamic.page(sample.uv());
+        return page.variant(height, null);
+    }
+
+    /**
+     * Generates a scale-independent RGB distance field for selected glyphs from a single page.
+     *
+     * @param sample layout glyph identifying the page
+     * @param regions original UV regions to include
+     * @return atlas and logical corrections including the distance field margins
+     * @throws IllegalStateException if outline conversion fails
+     * @throws IllegalArgumentException if the generated page is too large
+     */
+    public RasterPage msdfPage(TextGlyph sample, Set<Rect> regions) {
+        Font page = dynamic == null ? this : dynamic.page(sample.uv());
+        return page.variant(MsdfGlyph.HEIGHT, Objects.requireNonNull(regions));
+    }
+
+    private RasterPage variant(float height, Set<Rect> regions) {
+        int[] points = glyphs.values().stream().filter(g -> regions == null || regions.contains(g.uv()))
+                .mapToInt(Glyph::codepoint).toArray();
+        Font scaled = bake(source, height, points, style, 0, false, indexed, regions != null);
+        float factor = pixelSize / height;
+        Map<Rect, Glyph> replacements = new HashMap<>();
+        for (int point : points) {
+            Glyph original = baked(point);
+            if (!original.uv().isEmpty()) {
+                Glyph glyph = scaled.baked(original.codepoint());
+                replacements.put(original.uv(), new Glyph(original.codepoint(), glyph.uv(),
+                        glyph.offsetX() * factor - original.offsetX(),
+                        glyph.offsetY() * factor - original.offsetY(),
+                        glyph.width() * factor, glyph.height() * factor, original.advance()));
+            }
+        }
+        return new RasterPage(scaled.atlas, Map.copyOf(replacements));
     }
 
     /**
@@ -423,6 +609,22 @@ public final class Font {
      */
     public FontStyle style() {
         return style;
+    }
+
+    /**
+     * Bakes another synthetic style with the same metrics, initial character set and fallback policy.
+     *
+     * @param requested synthetic weight and slant
+     * @return new font without an uploaded texture
+     * @throws NullPointerException if the style is null
+     */
+    public Font styled(FontStyle requested) {
+        Font result = bake(source, pixelSize, glyphs.keySet().stream().mapToInt(Integer::intValue).toArray(),
+                requested, letterSpacing, true);
+        if (dynamic != null) {
+            result.dynamic = dynamic.restyle(result);
+        }
+        return result;
     }
 
     /**
@@ -584,7 +786,7 @@ public final class Font {
      */
     public Size measure(String text) {
         Objects.requireNonNull(text, "text");
-        if (VisualLine.required(text)) {
+        if (needsShaping(text) || VisualLine.required(text)) {
             return layoutBlockRelative(text, TextStyle.DEFAULT).size();
         }
         return measureSimple(text);
@@ -683,9 +885,14 @@ public final class Font {
         return computed;
     }
 
+    private boolean needsShaping(String text) {
+        return dynamic != null && (dynamic.shapeAll() || HarfBuzzLayout.required(text)) && HarfBuzzLayout.available();
+    }
+
     private TextLayout buildTextLayout(String text, TextStyle style) {
-        BreakIterator clusters = VisualLine.required(text) ? VisualLine.boundaries(text) : null;
-        List<LineSpec> specs = wrapLines(text, style, clusters);
+        boolean shape = needsShaping(text);
+        BreakIterator clusters = shape || VisualLine.required(text) ? VisualLine.boundaries(text) : null;
+        List<LineSpec> specs = wrapLines(text, style, clusters, shape);
         VisualLine[] visual = clusters == null ? null : new VisualLine[specs.size()];
         Bidi paragraph = null;
         int paragraphStart = 0;
@@ -719,15 +926,15 @@ public final class Font {
                 }
             }
             if (visual != null && !lineText.isEmpty()
-                    && (!paragraph.isLeftToRight() || VisualLine.required(lineText))) {
+                    && (shape || !paragraph.isLeftToRight() || VisualLine.required(lineText))) {
                 Bidi bidi = lineText.length() == spec.end() - spec.start()
                         ? paragraph.createLineBidi(spec.start() - paragraphStart, spec.end() - paragraphStart)
                         : new Bidi(lineText, paragraph.getBaseLevel());
-                shaped = new VisualLine(lineText, spec.start(), spec.end(), bidi, this);
+                shaped = new VisualLine(lineText, spec.start(), spec.end(), bidi, this, shape ? dynamic : null);
                 visual[index] = shaped;
                 LinePen measure = new LinePen();
                 for (VisualLine.Cell cell : shaped.cells()) {
-                    measure.advanceCluster(cell.text(), 0);
+                    measure.advanceCell(cell, 0);
                 }
                 width = Math.max(0, measure.x);
             }
@@ -740,6 +947,19 @@ public final class Font {
             if (shaped != null) {
                 for (VisualLine.Cell cell : shaped.cells()) {
                     float before = pen.x;
+                    int needed = quads.size() + (cell.shaped() ? cell.items().size() : cell.text().length());
+                    if (needed > sources.length) {
+                        sources = Arrays.copyOf(sources, Math.max(needed, sources.length * 2));
+                    }
+                    if (cell.shaped()) {
+                        pen.advanceCell(cell, extraSpace);
+                        for (var item : cell.items()) {
+                            appendGlyph(quads, sources, Math.min(item.source(), spec.end()), item.glyph(),
+                                    lineX + pen.origin + item.x(), lineY + item.y());
+                        }
+                        cell.place(before, pen.x);
+                        continue;
+                    }
                     for (int offset = 0; offset < cell.text().length(); ) {
                         int codepoint = cell.text().codePointAt(offset);
                         Glyph glyph = pen.advance(codepoint, extraSpace);
@@ -794,17 +1014,17 @@ public final class Font {
         return count;
     }
 
-    private List<LineSpec> wrapLines(String text, TextStyle style, BreakIterator clusters) {
+    private List<LineSpec> wrapLines(String text, TextStyle style, BreakIterator clusters, boolean shape) {
         List<LineSpec> lines = new ArrayList<>();
         int start = 0;
         while (true) {
             int newline = text.indexOf('\n', start);
             int end = newline < 0 ? text.length() : newline;
-            wrapParagraph(text, start, end, style, lines, clusters);
+            wrapParagraph(text, start, end, style, lines, clusters, shape);
             if (lines.size() == style.maxLines()) {
                 LineSpec last = lines.getLast();
                 if (style.overflow() == TextOverflow.ELLIPSIS && (newline >= 0 || !last.paragraphEnd())) {
-                    lines.set(lines.size() - 1, truncate(last, style.maxWidth()));
+                    lines.set(lines.size() - 1, truncate(last, style.maxWidth(), shape));
                 }
                 break;
             }
@@ -817,16 +1037,31 @@ public final class Font {
     }
 
     private void wrapParagraph(String text, int start, int end, TextStyle style, List<LineSpec> lines,
-                               BreakIterator clusters) {
+                               BreakIterator clusters, boolean shape) {
         float maxWidth = style.maxWidth();
         if (start == end || maxWidth <= 0) {
             String paragraph = text.substring(start, end);
-            lines.add(new LineSpec(start, end, paragraph, true, measureSimple(paragraph).width()));
+            lines.add(new LineSpec(start, end, paragraph, true, shape ? 0 : measureSimple(paragraph).width()));
             return;
         }
+        VisualLine.Cell[] measured = null;
+        int paragraphStart = start;
+        if (shape) {
+            measured = new VisualLine.Cell[end - start];
+            for (var cell : shapeLine(text.substring(start, end)).cells()) {
+                measured[cell.start()] = cell;
+            }
+        }
         while (start < end && (style.maxLines() == 0 || lines.size() < style.maxLines())) {
-            LineBreak lineBreak = findLineBreak(text, start, end, maxWidth, clusters);
+            LineBreak lineBreak = findLineBreak(text, start, end, maxWidth, clusters, measured, paragraphStart);
             int lineEnd = lineBreak.end();
+            if (shape && lineEnd < end) {
+                // Joining forms and ligatures may change at a hard line break.
+                while (lineEnd > clusters.following(start)
+                        && shapedWidth(text.substring(start, lineEnd)) > maxWidth) {
+                    lineEnd = clusters.preceding(lineEnd);
+                }
+            }
             int next = lineEnd;
             while (next < end && (text.charAt(next) == ' ' || text.charAt(next) == '\t')) {
                 next = clusters == null ? next + 1 : Math.min(end, clusters.following(next));
@@ -837,7 +1072,21 @@ public final class Font {
         }
     }
 
-    private LineBreak findLineBreak(String paragraph, int start, int limit, float maxWidth, BreakIterator clusters) {
+    private VisualLine shapeLine(String text) {
+        return new VisualLine(text, 0, text.length(), new Bidi(text, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT),
+                this, dynamic);
+    }
+
+    private float shapedWidth(String text) {
+        LinePen pen = new LinePen();
+        for (var cell : shapeLine(text).cells()) {
+            pen.advanceCell(cell, 0);
+        }
+        return Math.max(0, pen.x);
+    }
+
+    private LineBreak findLineBreak(String paragraph, int start, int limit, float maxWidth, BreakIterator clusters,
+                                    VisualLine.Cell[] measured, int paragraphStart) {
         int end = start;
         int lastBreak = -1;
         float lastBreakWidth = 0;
@@ -847,7 +1096,9 @@ public final class Font {
             int next = clusters == null ? end + Character.charCount(codepoint)
                     : Math.min(limit, clusters.following(end));
             float before = pen.x;
-            if (next == end + Character.charCount(codepoint)) {
+            if (measured != null && measured[end - paragraphStart] != null) {
+                pen.advanceCell(measured[end - paragraphStart], 0);
+            } else if (next == end + Character.charCount(codepoint)) {
                 pen.advance(codepoint, 0);
             } else {
                 pen.advanceCluster(VisualLine.cluster(paragraph, end, next, this), 0);
@@ -876,13 +1127,20 @@ public final class Font {
         return new LineBreak(end, Math.max(0, pen.x));
     }
 
-    private LineSpec truncate(LineSpec line, float maxWidth) {
+    private LineSpec truncate(LineSpec line, float maxWidth, boolean shape) {
         String ellipsis = glyph(0x2026) != null ? "\u2026" : "...";
         String text = line.text();
         int keep = text.length();
         if (maxWidth > 0) {
             if (measure(ellipsis).width() > maxWidth) {
                 return new LineSpec(line.start(), line.start(), "", true, 0);
+            }
+            if (shape) {
+                BreakIterator boundaries = VisualLine.boundaries(text);
+                while (keep > 0 && shapedWidth(text.substring(0, keep) + ellipsis) > maxWidth) {
+                    keep = boundaries.preceding(keep);
+                }
+                return new LineSpec(line.start(), line.start() + keep, text.substring(0, keep) + ellipsis, true, 0);
             }
             keep = 0;
             LinePen pen = new LinePen();
@@ -916,6 +1174,19 @@ public final class Font {
         private float x;
         private float origin;
         private int previous = -1;
+
+        void advanceCell(VisualLine.Cell cell, float extraSpace) {
+            if (!cell.shaped()) {
+                advanceCluster(cell.text(), extraSpace);
+                return;
+            }
+            if (previous >= 0) {
+                x += letterSpacing;
+            }
+            origin = x;
+            x += cell.advance() + (cell.text().equals(" ") ? extraSpace : 0);
+            previous = cell.text().codePointAt(0);
+        }
 
         void advanceCluster(String cluster, float extraSpace) {
             for (int i = 0; i < cluster.length(); ) {
@@ -1041,8 +1312,8 @@ public final class Font {
         int rawWidth = draft.rawWidth();
         int rawHeight = draft.rawHeight();
         ByteBuffer coverage = BufferUtils.createByteBuffer(rawWidth * rawHeight);
-        STBTruetype.stbtt_MakeCodepointBitmapSubpixel(info, coverage, rawWidth, rawHeight,
-                rawWidth, scale, scale, 0, 0, draft.codepoint());
+        STBTruetype.stbtt_MakeGlyphBitmapSubpixel(info, coverage, rawWidth, rawHeight,
+                rawWidth, scale, scale, 0, 0, draft.raw().id());
 
         int sourceWidth = rawWidth;
         byte[] source = new byte[rawWidth * rawHeight];
@@ -1148,7 +1419,7 @@ public final class Font {
         }
     }
 
-    private record GlyphDraft(int codepoint, int x0, int y0, int x1, int y1, float advance) {
+    private record GlyphDraft(int codepoint, int id, int x0, int y0, int x1, int y1, float advance) {
         int width() {
             return Math.max(0, x1 - x0);
         }

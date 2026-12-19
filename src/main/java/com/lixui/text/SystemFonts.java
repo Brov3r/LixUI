@@ -8,12 +8,14 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.ref.Reference;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -61,6 +63,57 @@ public final class SystemFonts {
      */
     public static List<String> families() {
         return index().families();
+    }
+
+    /**
+     * Finds installed faces covering characters missing from a preferred font. Run this during
+     * loading, before constructing a dynamic font. Common UI and symbol families are tried first.
+     *
+     * @param primary preferred face
+     * @param sample representative text for the desired scripts
+     * @return ordered additional faces, each providing at least one missing character
+     * @throws IllegalArgumentException if the primary face cannot be initialized
+     */
+    public static List<FontData> fallbacksFor(FontData primary, String sample) {
+        var missing = new LinkedHashSet<Integer>();
+        sample.codePoints().filter(cp -> !Character.isISOControl(cp)).forEach(missing::add);
+        removeSupported(primary, missing);
+        if (missing.isEmpty()) {
+            return List.of();
+        }
+        var candidates = new LinkedHashSet<>(DEFAULT_FAMILIES);
+        candidates.addAll(List.of("Segoe UI Symbol", "Segoe UI Emoji", "SegoeIcons", "Noto Sans Symbols",
+                "Microsoft YaHei", "Yu Gothic", "Malgun Gothic", "PingFang SC", "Noto Sans CJK SC"));
+        candidates.addAll(families());
+        List<FontData> faces = new ArrayList<>();
+        var visited = new LinkedHashSet<Path>();
+        for (String family : candidates) {
+            Path file = index().paths().get(normalize(family));
+            if (file == null || !visited.add(file)) {
+                continue;
+            }
+            int before = missing.size();
+            try {
+                FontData data = FontData.from(file);
+                removeSupported(data, missing);
+                if (missing.size() < before) {
+                    faces.add(data);
+                }
+            } catch (IOException | IllegalArgumentException exception) {
+                LOGGER.debug("Skipping unavailable font {}", file, exception);
+            }
+            if (missing.isEmpty()) {
+                break;
+            }
+        }
+        return List.copyOf(faces);
+    }
+
+    private static void removeSupported(FontData data, LinkedHashSet<Integer> missing) {
+        STBTTFontinfo info = STBTTFontinfo.create();
+        Font.initialize(info, data.buffer());
+        missing.removeIf(cp -> STBTruetype.stbtt_FindGlyphIndex(info, cp) != 0);
+        Reference.reachabilityFence(data);
     }
 
     /**
