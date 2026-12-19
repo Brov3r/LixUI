@@ -13,7 +13,8 @@ import org.lwjgl.vulkan.VkAttachmentReference;
 import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
-import org.lwjgl.vulkan.VkFormatProperties;
+import org.lwjgl.vulkan.VkImageFormatProperties;
+import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
 import org.lwjgl.vulkan.VkFramebufferCreateInfo;
 import org.lwjgl.vulkan.VkImageCreateInfo;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
@@ -46,6 +47,8 @@ public final class VulkanLayer implements RenderBackend {
     private long compositePipeline;
     private long framebuffer;
     private Attachment color;
+    private Attachment multisample;
+    private int samples;
     private Attachment stencil;
     private Texture sampledColor;
     private int stencilFormat;
@@ -75,6 +78,26 @@ public final class VulkanLayer implements RenderBackend {
      */
     public VulkanLayer(VkPhysicalDevice physicalDevice, VkDevice device, VkQueue queue,
                        int queueFamily, long hostRenderPass, int hostSamples) {
+        this(physicalDevice, device, queue, queueFamily, hostRenderPass, hostSamples, 1);
+    }
+
+    /**
+     * Creates a layer with independent UI multisampling, falling back to the highest supported
+     * count up to the requested value. The host pass must have one color attachment in subpass zero.
+     *
+     * @param physicalDevice physical device providing the attachment formats
+     * @param device logical device owning the resources
+     * @param queue graphics queue for texture uploads
+     * @param queueFamily family of the graphics queue
+     * @param hostRenderPass compatible host render pass
+     * @param hostSamples sample count of the host color attachment
+     * @param uiSamples preferred UI sample count, one, two, four or eight
+     * @throws IllegalArgumentException if the pass or sample counts are invalid
+     * @throws NullPointerException if a device or queue is null
+     * @throws IllegalStateException if resource creation fails
+     */
+    public VulkanLayer(VkPhysicalDevice physicalDevice, VkDevice device, VkQueue queue,
+                       int queueFamily, long hostRenderPass, int hostSamples, int uiSamples) {
         this.physicalDevice = Objects.requireNonNull(physicalDevice, "physicalDevice");
         this.device = Objects.requireNonNull(device, "device");
         Objects.requireNonNull(queue, "queue");
@@ -83,15 +106,26 @@ public final class VulkanLayer implements RenderBackend {
             throw new IllegalArgumentException("A valid host render pass and sample count are required.");
         }
         try {
-            stencilFormat = chooseStencilFormat();
+            if (uiSamples < 1 || uiSamples > 8 || Integer.bitCount(uiSamples) != 1) {
+                throw new IllegalArgumentException("Expected 1, 2, 4 or 8 UI samples.");
+            }
+            chooseAttachments(uiSamples);
             renderPass = createRenderPass();
-            backend = new VulkanBackend(physicalDevice, device, queue, queueFamily, renderPass,
-                    VK10.VK_SAMPLE_COUNT_1_BIT);
+            backend = new VulkanBackend(physicalDevice, device, queue, queueFamily, renderPass, samples);
             compositePipeline = backend.createCompositePipeline(hostRenderPass, hostSamples);
         } catch (RuntimeException | Error exception) {
             close();
             throw exception;
         }
+    }
+
+    /**
+     * Returns the negotiated sample count for UI color and stencil.
+     *
+     * @return actual UI samples per pixel
+     */
+    public int samples() {
+        return samples;
     }
 
     /**
@@ -319,14 +353,14 @@ public final class VulkanLayer implements RenderBackend {
 
     private long createRenderPass() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkAttachmentDescription.Buffer attachments = VkAttachmentDescription.calloc(2, stack);
+            VkAttachmentDescription.Buffer attachments = VkAttachmentDescription.calloc(samples > 1 ? 3 : 2, stack);
             attachments.get(0).format(VK10.VK_FORMAT_R8G8B8A8_UNORM).samples(VK10.VK_SAMPLE_COUNT_1_BIT)
                     .loadOp(VK10.VK_ATTACHMENT_LOAD_OP_CLEAR).storeOp(VK10.VK_ATTACHMENT_STORE_OP_STORE)
                     .stencilLoadOp(VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
                     .stencilStoreOp(VK10.VK_ATTACHMENT_STORE_OP_DONT_CARE)
                     .initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
                     .finalLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            attachments.get(1).format(stencilFormat).samples(VK10.VK_SAMPLE_COUNT_1_BIT)
+            attachments.get(1).format(stencilFormat).samples(samples)
                     .loadOp(VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
                     .storeOp(VK10.VK_ATTACHMENT_STORE_OP_DONT_CARE)
                     .stencilLoadOp(VK10.VK_ATTACHMENT_LOAD_OP_CLEAR)
@@ -341,6 +375,14 @@ public final class VulkanLayer implements RenderBackend {
             subpass.get(0).pipelineBindPoint(VK10.VK_PIPELINE_BIND_POINT_GRAPHICS)
                     .colorAttachmentCount(1).pColorAttachments(colorReference)
                     .pDepthStencilAttachment(stencilReference);
+            if (samples > 1) {
+                attachments.get(2).set(attachments.get(0)).loadOp(VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+                attachments.get(0).samples(samples).storeOp(VK10.VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                        .finalLayout(VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                VkAttachmentReference.Buffer resolve = VkAttachmentReference.calloc(1, stack);
+                resolve.get(0).attachment(2).layout(VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                subpass.get(0).pResolveAttachments(resolve);
+            }
             VkSubpassDependency.Buffer dependencies = VkSubpassDependency.calloc(2, stack);
             dependencies.get(0).srcSubpass(VK10.VK_SUBPASS_EXTERNAL).dstSubpass(0)
                     .srcStageMask(VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)
@@ -364,17 +406,37 @@ public final class VulkanLayer implements RenderBackend {
         }
     }
 
-    private int chooseStencilFormat() {
+    private void chooseAttachments(int requested) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkFormatProperties properties = VkFormatProperties.malloc(stack);
+            VkPhysicalDeviceProperties deviceProperties = VkPhysicalDeviceProperties.malloc(stack);
+            VK10.vkGetPhysicalDeviceProperties(physicalDevice, deviceProperties);
+            var limits = deviceProperties.limits();
+            VkImageFormatProperties properties = VkImageFormatProperties.malloc(stack);
+            int supported = limits.framebufferColorSampleCounts() & limits.framebufferStencilSampleCounts()
+                    & limits.framebufferDepthSampleCounts() & (requested * 2 - 1)
+                    & sampleCounts(VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, properties);
             for (int format : new int[]{VK10.VK_FORMAT_D24_UNORM_S8_UINT, VK10.VK_FORMAT_D32_SFLOAT_S8_UINT}) {
-                VK10.vkGetPhysicalDeviceFormatProperties(physicalDevice, format, properties);
-                if ((properties.optimalTilingFeatures() & VK10.VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) {
-                    return format;
+                int count = Integer.highestOneBit(supported & sampleCounts(format,
+                        VK10.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, properties));
+                if (count > samples) {
+                    samples = count;
+                    stencilFormat = format;
                 }
             }
         }
-        throw new IllegalStateException("No supported UI stencil attachment format.");
+        if (samples == 0) {
+            throw new IllegalStateException("No supported UI stencil attachment format.");
+        }
+    }
+
+    private int sampleCounts(int format, int usage, VkImageFormatProperties properties) {
+        int result = VK10.vkGetPhysicalDeviceImageFormatProperties(physicalDevice, format, VK10.VK_IMAGE_TYPE_2D,
+                VK10.VK_IMAGE_TILING_OPTIMAL, usage, 0, properties);
+        if (result == VK10.VK_ERROR_FORMAT_NOT_SUPPORTED) {
+            return 0;
+        }
+        check(result, "Query UI image sample counts");
+        return properties.sampleCounts();
     }
 
     private void ensureTarget() {
@@ -388,13 +450,18 @@ public final class VulkanLayer implements RenderBackend {
         try {
             color = createAttachment(VK10.VK_FORMAT_R8G8B8A8_UNORM,
                     VK10.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK10.VK_IMAGE_USAGE_SAMPLED_BIT,
-                    VK10.VK_IMAGE_ASPECT_COLOR_BIT);
+                    VK10.VK_IMAGE_ASPECT_COLOR_BIT, 1);
+            if (samples > 1) {
+                multisample = createAttachment(VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                        VK10.VK_IMAGE_ASPECT_COLOR_BIT, samples);
+            }
             stencil = createAttachment(stencilFormat, VK10.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                    VK10.VK_IMAGE_ASPECT_DEPTH_BIT | VK10.VK_IMAGE_ASPECT_STENCIL_BIT);
+                    VK10.VK_IMAGE_ASPECT_DEPTH_BIT | VK10.VK_IMAGE_ASPECT_STENCIL_BIT, samples);
             sampledColor = backend.wrapTexture(color.view(), width, height);
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkFramebufferCreateInfo info = VkFramebufferCreateInfo.calloc(stack).sType$Default()
-                        .renderPass(renderPass).pAttachments(stack.longs(color.view(), stencil.view()))
+                        .renderPass(renderPass).pAttachments(samples == 1 ? stack.longs(color.view(), stencil.view())
+                                : stack.longs(multisample.view(), stencil.view(), color.view()))
                         .width(width).height(height).layers(1);
                 LongBuffer result = stack.mallocLong(1);
                 check(VK10.vkCreateFramebuffer(device, info, null, result), "Create UI framebuffer");
@@ -406,13 +473,13 @@ public final class VulkanLayer implements RenderBackend {
         }
     }
 
-    private Attachment createAttachment(int format, int usage, int aspect) {
+    private Attachment createAttachment(int format, int usage, int aspect, int count) {
         long image = VK10.VK_NULL_HANDLE;
         long memory = VK10.VK_NULL_HANDLE;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageCreateInfo info = VkImageCreateInfo.calloc(stack).sType$Default()
                     .imageType(VK10.VK_IMAGE_TYPE_2D).format(format).mipLevels(1).arrayLayers(1)
-                    .samples(VK10.VK_SAMPLE_COUNT_1_BIT).tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
+                    .samples(count).tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
                     .usage(usage).sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
                     .initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED);
             info.extent().set(width, height, 1);
@@ -455,6 +522,8 @@ public final class VulkanLayer implements RenderBackend {
             sampledColor = null;
         }
         destroyAttachment(color);
+        destroyAttachment(multisample);
+        multisample = null;
         destroyAttachment(stencil);
         color = null;
         stencil = null;

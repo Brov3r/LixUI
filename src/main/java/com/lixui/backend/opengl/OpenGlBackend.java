@@ -56,6 +56,7 @@ public final class OpenGlBackend implements RenderBackend {
     private final long[] uploadFences = new long[3];
     private int uploadSlot;
     private int viewportLocation;
+    private int hardEdgesLocation;
     private int textureLocation;
     private int paintLocation;
     private Viewport viewport;
@@ -71,6 +72,7 @@ public final class OpenGlBackend implements RenderBackend {
         try {
             program = createProgram();
             viewportLocation = GL20.glGetUniformLocation(program, "uViewport");
+            hardEdgesLocation = GL20.glGetUniformLocation(program, "uHardEdges");
             textureLocation = GL20.glGetUniformLocation(program, "uTexture");
             paintLocation = GL20.glGetUniformLocation(program, "uPaint");
             createVertexArray();
@@ -318,6 +320,7 @@ public final class OpenGlBackend implements RenderBackend {
         GL20.glUseProgram(program);
         GL20.glUniform2f(viewportLocation, viewport.logicalWidth(), viewport.logicalHeight());
         GL20.glUniform1i(textureLocation, 0);
+        GL20.glUniform1i(hardEdgesLocation, drawList.smoothEdges() ? 0 : 1);
         GL11.glEnable(GL11.GL_SCISSOR_TEST);
         Paint previousPaint = null;
         int previousStop = -1;

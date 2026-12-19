@@ -4,12 +4,14 @@ import com.lixui.backend.ContourScenario;
 import com.lixui.backend.GradientScenario;
 import com.lixui.backend.MaskScenario;
 import com.lixui.backend.MipmapScenario;
+import com.lixui.backend.opengl.OpenGlLayer;
 import com.lixui.geometry.Point;
 import com.lixui.geometry.Rect;
 import com.lixui.graphics.Color;
 import com.lixui.graphics.GradientStop;
 import com.lixui.graphics.Paint;
 import com.lixui.render.ImageData;
+import com.lixui.render.Antialiasing;
 import com.lixui.render.RenderManager;
 import com.lixui.render.Texture;
 import com.lixui.render.TextureFilter;
@@ -17,6 +19,9 @@ import com.lixui.render.Viewport;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.PointerBuffer;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GL11;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VK10;
@@ -191,6 +196,105 @@ class VulkanLayerTest {
             layer.draw(MaskScenario.overlapping());
             readMasks(host, layer);
             MaskScenario.verifyOverlapping(host::assertPixel);
+        }
+    }
+
+    @Test
+    void resolvesMultisampleStencilEdgesAndSwitchesAnalyticCoverage() {
+        try (Host host = new Host()) {
+            for (int request : new int[]{2, 4, 8}) {
+                try (VulkanLayer layer = new VulkanLayer(host.physical, host.device, host.queue, host.family,
+                        host.loadPass, 1, request)) {
+                    assertTrue(layer.samples() <= request && Integer.bitCount(layer.samples()) == 1);
+                    RenderManager renderer = new RenderManager(layer);
+                    renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
+                    Rect screen = new Rect(0, 0, SIZE, SIZE);
+                    drawMasks(host, layer, renderer, r -> {
+                        r.rect(screen, Color.BLACK);
+                        r.pushMaskEllipse(new Point(32, 32), 22, 22);
+                        r.rect(screen, Color.WHITE);
+                        r.popMask();
+                    });
+                    int partial = 0;
+                    for (int i = 0; i < SIZE * SIZE; i++) {
+                        int red = Byte.toUnsignedInt(host.pixels.get(i * 4));
+                        if (red > 0 && red < 255) {
+                            partial++;
+                        }
+                    }
+                    assertEquals(layer.samples() > 1, partial > 0);
+                    Consumer<RenderManager> stripe = r -> {
+                        r.rect(screen, Color.BLACK);
+                        r.rect(new Rect(8.25f, 4, 20, 40), Color.WHITE);
+                    };
+                    drawMasks(host, layer, renderer, stripe);
+                    host.assertPixel(8, 8, 191, 191, 191);
+                    renderer.setAntialiasing(Antialiasing.OFF);
+                    drawMasks(host, layer, renderer, stripe);
+                    host.assertPixel(8, 8, 255, 255, 255);
+                }
+            }
+        }
+    }
+
+    @Test
+    void matchesOpenGlContourCoverageAcrossTheWholeFramebuffer() {
+        ByteBuffer pixels = readOpenGlContours();
+        try (Host host = new Host();
+                VulkanLayer layer = new VulkanLayer(host.physical, host.device, host.queue, host.family,
+                        host.loadPass, 1, 4)) {
+            RenderManager renderer = new RenderManager(layer);
+            renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
+            drawMasks(host, layer, renderer, ContourScenario::draw);
+            int maxError = 0;
+            StringBuilder differences = new StringBuilder();
+            for (int y = 0; y < SIZE; y++) {
+                for (int x = 0; x < SIZE * 4; x++) {
+                    int gl = Byte.toUnsignedInt(pixels.get((SIZE - 1 - y) * SIZE * 4 + x));
+                    int vk = Byte.toUnsignedInt(host.pixels.get(y * SIZE * 4 + x));
+                    maxError = Math.max(maxError, Math.abs(gl - vk));
+                    if (Math.abs(gl - vk) > 2 && differences.length() < 500) {
+                        differences.append(" (").append(x / 4).append(',').append(y).append(") channel ")
+                                .append(x % 4).append(": GL=").append(gl).append(" VK=").append(vk);
+                    }
+                }
+            }
+            assertTrue(maxError <= 2, "Maximum channel difference: " + maxError + differences);
+        }
+    }
+
+    private static ByteBuffer readOpenGlContours() {
+        Assumptions.assumeTrue(GLFW.glfwInit());
+        long window = 0;
+        try {
+            GLFW.glfwDefaultWindowHints();
+            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
+            GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR, 3);
+            GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR, 3);
+            GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE, GLFW.GLFW_OPENGL_CORE_PROFILE);
+            window = GLFW.glfwCreateWindow(SIZE, SIZE, "Contour comparison", 0, 0);
+            Assumptions.assumeTrue(window != 0);
+            GLFW.glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+            try (OpenGlLayer layer = new OpenGlLayer(4)) {
+                RenderManager renderer = new RenderManager(layer);
+                renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
+                GL11.glClearColor(0, 0, 1, 1);
+                GL11.glClear(GL11.GL_COLOR_BUFFER_BIT);
+                renderer.begin();
+                ContourScenario.draw(renderer);
+                renderer.end();
+                ByteBuffer pixels = ByteBuffer.allocateDirect(PIXELS * 4);
+                GL11.glReadPixels(0, 0, SIZE, SIZE, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
+                assertEquals(GL11.GL_NO_ERROR, GL11.glGetError());
+                return pixels;
+            }
+        } finally {
+            GL.setCapabilities(null);
+            if (window != 0) {
+                GLFW.glfwDestroyWindow(window);
+            }
+            GLFW.glfwTerminate();
         }
     }
 

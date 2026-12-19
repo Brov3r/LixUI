@@ -107,6 +107,7 @@ public final class RenderManager {
         transforms.push(Transform.IDENTITY);
         tessellator = antialiasing.tessellator();
         drawList.reset(logicalViewport);
+        drawList.setSmoothEdges(antialiasing != Antialiasing.OFF);
         drawing = true;
     }
 

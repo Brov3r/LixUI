@@ -38,6 +38,20 @@ public final class DrawList {
     private final Deque<Rect> clips = new ArrayDeque<>();
     private final Deque<DrawCommand> masks = new ArrayDeque<>();
     private Rect viewport;
+    private boolean smoothEdges = true;
+
+    /**
+     * Reports whether analytic shape edges use fractional pixel coverage in this frame.
+     *
+     * @return true for antialiased analytic edges
+     */
+    public boolean smoothEdges() {
+        return smoothEdges;
+    }
+
+    void setSmoothEdges(boolean enabled) {
+        smoothEdges = enabled;
+    }
 
     /**
      * Creates an empty list clipped to the supplied viewport.

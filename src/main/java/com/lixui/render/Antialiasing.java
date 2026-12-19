@@ -6,7 +6,7 @@ package com.lixui.render;
  * Vulkan render pass. The tessellation scale controls curve and gradient mesh density.
  */
 public enum Antialiasing {
-    /** Minimum tessellation and a single sample. */
+    /** Hard analytic edges, minimum tessellation and a single-sample target hint. */
     OFF(1, 0.75f),
     /** Two-sample hint and baseline tessellation. */
     LOW(2, 1.0f),

@@ -5,6 +5,7 @@ in float vRadius;
 in vec4 vColor;
 in vec2 vUv;
 uniform sampler2D uTexture;
+uniform bool uHardEdges;
 uniform vec4 uPaint[7];
 out vec4 fragColor;
 float roundedBoxSdf(vec2 point, vec2 halfSize, float radius) {
@@ -68,15 +69,30 @@ vec4 paintColor() {
     return gradientColor(position);
 }
 float shapeCoverage(vec2 halfSize, float radius, vec2 pixel) {
+    if (uHardEdges) {
+        float distance = radius < 0.0 ? length(vLocal / halfSize) - 1.0
+                                     : roundedBoxSdf(vLocal, halfSize, radius);
+        return distance <= 0.0 ? 1.0 : 0.0;
+    }
     // Both opposite edges can cross the same pixel, where the SDF derivative cancels.
-    if (radius >= 0.0 && any(lessThan(halfSize, pixel))) {
+    if (radius == 0.0 || (radius > 0.0 && any(lessThan(halfSize, pixel)))) {
         vec2 span = min(halfSize, vLocal + pixel * 0.5) - max(-halfSize, vLocal - pixel * 0.5);
         vec2 overlap = clamp(span / pixel, 0.0, 1.0);
         return overlap.x * overlap.y;
     }
-    float distance = radius < 0.0 ? length(vLocal / halfSize) - 1.0
-                                 : roundedBoxSdf(vLocal, halfSize, radius);
-    float antialias = max(fwidth(distance), 0.0001);
+    // Project the local normal onto the pixel axes. Differencing the SDF across a corner
+    // depends on which neighboring fragment the driver chooses for the derivative.
+    vec2 dx = dFdx(vLocal);
+    vec2 dy = dFdy(vLocal);
+    vec2 offset = abs(vLocal) - halfSize + radius;
+    vec2 direction = radius < 0.0 ? vLocal / halfSize : sign(vLocal) * max(offset, 0.0);
+    float len = length(direction);
+    float distance = radius < 0.0 ? len - 1.0 : len + min(max(offset.x, offset.y), 0.0) - radius;
+    vec2 normal = len > 0.0 ? direction / len : (offset.x > offset.y ? vec2(1, 0) : vec2(0, 1));
+    if (radius < 0.0) {
+        normal /= halfSize;
+    }
+    float antialias = max(abs(dot(normal, dx)) + abs(dot(normal, dy)), 0.0001);
     return clamp(0.5 - distance / antialias, 0.0, 1.0);
 }
 void main() {

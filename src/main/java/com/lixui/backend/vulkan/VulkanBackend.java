@@ -556,7 +556,8 @@ public final class VulkanBackend implements RenderBackend {
                 }
                 if (previousStop != batch.firstStop() || !Objects.equals(previousPaint, batch.paint())) {
                     constants.clear();
-                    constants.put(viewport.logicalWidth()).put(viewport.logicalHeight()).put(0).put(0);
+                    constants.put(viewport.logicalWidth()).put(viewport.logicalHeight())
+                            .put(drawList.smoothEdges() ? 0 : 1).put(0);
                     ShaderPaint.write(batch.paint(), batch.firstStop(), constants);
                     constants.flip();
                     VK10.vkCmdPushConstants(commandBuffer, pipelineLayout,
