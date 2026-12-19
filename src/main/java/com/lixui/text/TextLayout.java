@@ -23,6 +23,7 @@ public final class TextLayout {
     private final List<TextGlyph> glyphs;
     private final List<TextLine> lines;
     private final float[] advances;
+    private final VisualLine[] visual;
     private final int[] sources;
     private final int[] firstGlyph;
     private final boolean[] unordered;
@@ -32,7 +33,7 @@ public final class TextLayout {
 
     TextLayout(Font font, String text, TextStyle style, Size size, float lineHeight,
                List<TextGlyph> glyphs, List<TextLine> lines, float[] advances,
-               int[] sources, int[] firstGlyph) {
+               int[] sources, int[] firstGlyph, VisualLine[] visual) {
         this.font = Objects.requireNonNull(font, "font");
         this.text = Objects.requireNonNull(text, "text");
         this.style = Objects.requireNonNull(style, "style");
@@ -41,6 +42,7 @@ public final class TextLayout {
         this.glyphs = List.copyOf(glyphs);
         this.lines = List.copyOf(lines);
         this.advances = advances;
+        this.visual = visual;
         this.sources = sources;
         this.firstGlyph = firstGlyph;
         unordered = new boolean[lines.size()];
@@ -188,7 +190,8 @@ public final class TextLayout {
     public Point caretPosition(int index) {
         int row = lineAt(index);
         TextLine line = lines.get(row);
-        float x = line.x() + caretX(line, index);
+        float x = line.x() + (visual != null && visual[row] != null
+                ? visual[row].position(index) : caretX(line, index));
         return new Point(x, line.y());
     }
 
@@ -202,6 +205,9 @@ public final class TextLayout {
     public int caretIndexAt(float x, float y) {
         int row = lineAtY(y);
         TextLine line = lines.get(row);
+        if (visual != null && visual[row] != null) {
+            return visual[row].closest(x - line.x());
+        }
         int bestIndex = line.start();
         float bestDistance = Math.abs(x - line.x());
         int index = line.start();
@@ -215,6 +221,23 @@ public final class TextLayout {
             }
         }
         return bestIndex;
+    }
+
+    /**
+     * Finds the adjacent visual caret on the same line, keeping grapheme clusters intact.
+     *
+     * @param index source UTF-16 caret offset
+     * @param right true to move towards increasing screen X
+     * @return the adjacent offset or the current offset at a visual edge
+     */
+    public int adjacentCaret(int index, boolean right) {
+        int row = lineAt(index);
+        TextLine line = lines.get(row);
+        int offset = Math.clamp(index, line.start(), line.end());
+        if (visual != null && visual[row] != null) {
+            return visual[row].adjacent(offset, right);
+        }
+        return right ? Math.min(line.end(), offset + 1) : Math.max(line.start(), offset - 1);
     }
 
     /**
@@ -240,6 +263,10 @@ public final class TextLayout {
             int lineStart = Math.max(from, line.start());
             int lineEnd = Math.min(to, line.end());
             if (lineStart >= lineEnd) {
+                continue;
+            }
+            if (visual != null && visual[row] != null) {
+                visual[row].select(rects, line, lineHeight, lineStart, lineEnd);
                 continue;
             }
             float first = line.x() + caretX(line, lineStart);

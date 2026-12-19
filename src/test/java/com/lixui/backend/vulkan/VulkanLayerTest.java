@@ -1,5 +1,6 @@
 package com.lixui.backend.vulkan;
 
+import com.lixui.backend.ContourScenario;
 import com.lixui.backend.GradientScenario;
 import com.lixui.backend.MaskScenario;
 import com.lixui.backend.MipmapScenario;
@@ -143,6 +144,8 @@ class VulkanLayerTest {
             renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
             drawMasks(host, layer, renderer, GradientScenario::draw);
             GradientScenario.verify(host::assertPixel);
+            drawMasks(host, layer, renderer, ContourScenario::draw);
+            ContourScenario.verify(host::assertPixel);
         }
     }
 

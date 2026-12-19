@@ -18,6 +18,7 @@ import com.lixui.input.event.PointerMoved;
 import com.lixui.input.event.PointerPressed;
 import com.lixui.input.event.PointerReleased;
 import com.lixui.input.event.PointerScrolled;
+import com.lixui.input.event.TextComposition;
 import com.lixui.platform.Cursor;
 import com.lixui.platform.UiPlatform;
 import com.lixui.render.Antialiasing;
@@ -507,6 +508,8 @@ public final class WidgetManager implements AutoCloseable {
 
     /**
      * Dispatches a single input event without draining the registered queue.
+     * Invalid character and pointer samples are ignored. A release with invalid coordinates
+     * cancels the corresponding capture without triggering a click or drop.
      *
      * @param event event to dispatch
      * @throws NullPointerException if {@code event} is null
@@ -858,12 +861,34 @@ public final class WidgetManager implements AutoCloseable {
             return;
         }
         switch (event) {
-            case PointerMoved moved -> pointerMoved(moved.x(), moved.y());
-            case PointerEntered entered -> pointerEntered(entered.x(), entered.y());
-            case PointerExited exited -> pointerExited(exited.x(), exited.y());
-            case PointerPressed pressed -> pointerPressed(pressed);
+            case PointerMoved moved -> {
+                if (finite(moved.x(), moved.y())) {
+                    pointerMoved(moved.x(), moved.y());
+                }
+            }
+            case PointerEntered entered -> {
+                if (finite(entered.x(), entered.y())) {
+                    pointerEntered(entered.x(), entered.y());
+                }
+            }
+            case PointerExited exited -> {
+                if (finite(exited.x(), exited.y())) {
+                    pointerExited(exited.x(), exited.y());
+                } else {
+                    pointerExited(pointerX, pointerY);
+                }
+            }
+            case PointerPressed pressed -> {
+                if (finite(pressed.x(), pressed.y())) {
+                    pointerPressed(pressed);
+                }
+            }
             case PointerReleased released -> pointerReleased(released);
-            case PointerScrolled scrolled -> pointerScrolled(scrolled);
+            case PointerScrolled scrolled -> {
+                if (finite(scrolled.x(), scrolled.y()) && finite(scrolled.deltaX(), scrolled.deltaY())) {
+                    pointerScrolled(scrolled);
+                }
+            }
             case KeyPressed pressed -> {
                 if (pressed.key() == Key.ESCAPE && context.activeDrag() != null) {
                     cancelActiveDrag();
@@ -880,12 +905,23 @@ public final class WidgetManager implements AutoCloseable {
                 }
             }
             case CharTyped typed -> {
+                int code = typed.codepoint();
+                if (focused != null && Character.isValidCodePoint(code)
+                        && (code < Character.MIN_SURROGATE || code > Character.MAX_SURROGATE)) {
+                    bubbleCharTyped(code);
+                }
+            }
+            case TextComposition composition -> {
                 if (focused != null) {
-                    bubbleCharTyped(typed.codepoint());
+                    focused.onTextComposition(composition);
                 }
             }
             case FocusChanged focus -> focusChanged(focus.focused());
         }
+    }
+
+    private static boolean finite(float x, float y) {
+        return Float.isFinite(x) && Float.isFinite(y);
     }
 
     private void pointerEntered(float x, float y) {
@@ -902,15 +938,20 @@ public final class WidgetManager implements AutoCloseable {
         pointerY = y;
         pointerInside = false;
         pointerExited = true;
+        context.updateDrag(x, y, null);
+        for (PressState state : presses.values()) {
+            state.leftWindow = true;
+        }
         updateHover();
     }
 
     private void pointerMoved(float x, float y) {
+        if (pointerExited) {
+            return;
+        }
         pointerX = x;
         pointerY = y;
-        if (windowFocused && !pointerExited) {
-            pointerInside = true;
-        }
+        pointerInside = true;
         Widget target = updateHover();
         if (captures.isEmpty()) {
             if (target != null) {
@@ -931,6 +972,9 @@ public final class WidgetManager implements AutoCloseable {
     }
 
     private void pointerPressed(PointerPressed pressed) {
+        if (pointerExited && !captures.isEmpty()) {
+            return;
+        }
         pointerInside = true;
         pointerExited = false;
         pointerX = pressed.x();
@@ -967,12 +1011,32 @@ public final class WidgetManager implements AutoCloseable {
     }
 
     private void pointerReleased(PointerReleased released) {
+        if (!finite(released.x(), released.y())) {
+            MouseButton button = released.button();
+            Widget target = captures.remove(button);
+            presses.remove(button);
+            resetClickSequence();
+            if (target != null) {
+                clearPressedIfUncaptured(target);
+                try {
+                    cancelDragForCapture(button, target);
+                } finally {
+                    target.onPointerCaptureCancelled(button);
+                }
+            }
+            return;
+        }
         if (!pointerExited) {
             pointerInside = true;
         }
         pointerX = released.x();
         pointerY = released.y();
         updateHover();
+        PressState pending = presses.get(released.button());
+        if (pending != null && hovered == pending.target
+                && distance(pending.x, pending.y, pointerX, pointerY) <= CLICK_SLOP) {
+            checkLongPress(released.button(), pending);
+        }
         Widget target = captures.remove(released.button());
         PressState state = presses.remove(released.button());
         DragSession session = context.activeDrag();
@@ -995,7 +1059,7 @@ public final class WidgetManager implements AutoCloseable {
                                 findDropZone(pointerX, pointerY));
                     }
                     bubbleDragEnd(target, pointerX, pointerY, released.button(), state.modifiers);
-                } else if (!state.longPressed && hovered == target
+                } else if (!state.leftWindow && !state.longPressed && hovered == target
                         && distance(state.x, state.y, pointerX, pointerY) <= CLICK_SLOP
                         && eventTime - state.time < LONG_PRESS_SECONDS) {
                     completeClick(target, released.button(), released.modifiers());
@@ -1075,6 +1139,9 @@ public final class WidgetManager implements AutoCloseable {
     }
 
     private DropZone findDropZone(float x, float y) {
+        if (!pointerInside) {
+            return null;
+        }
         Widget hit = hitTest(x, y);
         for (Widget widget = hit; widget != null; widget = widget.parent()) {
             if (widget instanceof DropZone zone) {
@@ -1118,15 +1185,18 @@ public final class WidgetManager implements AutoCloseable {
         }
         for (MouseButton button : List.copyOf(presses.keySet())) {
             PressState state = presses.get(button);
-            if (state == null || captures.get(button) != state.target
-                    || state.dragging || state.longPressed) {
-                continue;
+            if (state != null) {
+                checkLongPress(button, state);
             }
-            if (eventTime - state.time >= LONG_PRESS_SECONDS) {
-                state.longPressed = true;
-                resetClickSequence();
-                bubbleLongPress(state.target, state.x, state.y, button, state.modifiers);
-            }
+        }
+    }
+
+    private void checkLongPress(MouseButton button, PressState state) {
+        if (captures.get(button) == state.target && !state.dragging && !state.longPressed
+                && !state.leftWindow && eventTime - state.time >= LONG_PRESS_SECONDS) {
+            state.longPressed = true;
+            resetClickSequence();
+            bubbleLongPress(state.target, state.x, state.y, button, state.modifiers);
         }
     }
 
@@ -1155,10 +1225,17 @@ public final class WidgetManager implements AutoCloseable {
         if (!focusedWindow) {
             pointerInside = false;
             Throwable failure = null;
+            if (focused != null) {
+                try {
+                    focused.onWindowFocusLost();
+                } catch (RuntimeException | Error exception) {
+                    failure = exception;
+                }
+            }
             try {
                 clearHover();
             } catch (RuntimeException | Error exception) {
-                failure = exception;
+                failure = Widget.recordFailure(failure, exception);
             }
             try {
                 clearCaptures();
@@ -1596,6 +1673,7 @@ public final class WidgetManager implements AutoCloseable {
         private final Modifiers modifiers;
         private boolean dragging;
         private boolean longPressed;
+        private boolean leftWindow;
 
         PressState(Widget target, float x, float y, double time, Modifiers modifiers) {
             this.target = target;

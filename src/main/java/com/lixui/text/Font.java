@@ -10,6 +10,8 @@ import org.lwjgl.system.MemoryStack;
 
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
+import java.text.Bidi;
+import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -346,7 +348,7 @@ public final class Font {
     }
 
     /**
-     * Returns the default baked character set: printable ASCII, Latin-1, Cyrillic and common
+     * Returns the default baked character set: printable ASCII, Latin-1, Cyrillic, Hebrew letters and common
      * typographic punctuation.
      *
      * @return a fresh copy of the default code points
@@ -536,6 +538,13 @@ public final class Font {
      */
     public Size measure(String text) {
         Objects.requireNonNull(text, "text");
+        if (VisualLine.required(text)) {
+            return layoutBlockRelative(text, TextStyle.DEFAULT).size();
+        }
+        return measureSimple(text);
+    }
+
+    private Size measureSimple(String text) {
         LinePen pen = new LinePen();
         float maxWidth = 0;
         int lines = 1;
@@ -629,7 +638,12 @@ public final class Font {
     }
 
     private TextLayout buildTextLayout(String text, TextStyle style) {
-        List<LineSpec> specs = wrapLines(text, style);
+        BreakIterator clusters = VisualLine.required(text) ? VisualLine.boundaries(text) : null;
+        List<LineSpec> specs = wrapLines(text, style, clusters);
+        VisualLine[] visual = clusters == null ? null : new VisualLine[specs.size()];
+        Bidi paragraph = null;
+        int paragraphStart = 0;
+        int paragraphEnd = -1;
         float resolvedLineHeight = style.lineHeight() > 0 ? style.lineHeight() : lineHeight;
         float top = alignedTop(0, specs.size() * resolvedLineHeight, style.vertical());
         List<TextGlyph> quads = new ArrayList<>();
@@ -646,13 +660,52 @@ public final class Font {
             String lineText = spec.text();
             float width = spec.width();
             int spaces = justify ? spaceCount(lineText) : 0;
+            VisualLine shaped = null;
+            if (visual != null && !lineText.isEmpty()) {
+                if (spec.start() >= paragraphEnd) {
+                    paragraphStart = spec.start();
+                    paragraphEnd = text.indexOf('\n', paragraphStart);
+                    if (paragraphEnd < 0) {
+                        paragraphEnd = text.length();
+                    }
+                    paragraph = new Bidi(text.substring(paragraphStart, paragraphEnd),
+                            Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
+                }
+            }
+            if (visual != null && !lineText.isEmpty()
+                    && (!paragraph.isLeftToRight() || VisualLine.required(lineText))) {
+                Bidi bidi = lineText.length() == spec.end() - spec.start()
+                        ? paragraph.createLineBidi(spec.start() - paragraphStart, spec.end() - paragraphStart)
+                        : new Bidi(lineText, paragraph.getBaseLevel());
+                shaped = new VisualLine(lineText, spec.start(), spec.end(), bidi, this);
+                visual[index] = shaped;
+                LinePen measure = new LinePen();
+                for (VisualLine.Cell cell : shaped.cells()) {
+                    measure.advanceCluster(cell.text(), 0);
+                }
+                width = Math.max(0, measure.x);
+            }
             float extraSpace = justify && !spec.paragraphEnd() && spaces > 0 && style.maxWidth() > width
                     ? (style.maxWidth() - width) / spaces : 0;
             float lineX = justify ? 0 : alignedX(0, width, style.horizontal());
             float lineY = top + index * resolvedLineHeight;
             firstGlyph[index] = quads.size();
             LinePen pen = new LinePen();
-            for (int offset = 0; offset < lineText.length(); ) {
+            if (shaped != null) {
+                for (VisualLine.Cell cell : shaped.cells()) {
+                    float before = pen.x;
+                    for (int offset = 0; offset < cell.text().length(); ) {
+                        int codepoint = cell.text().codePointAt(offset);
+                        Glyph glyph = pen.advance(codepoint, extraSpace);
+                        appendGlyph(quads, sources, Math.min(cell.start(), spec.end()), glyph,
+                                lineX + pen.origin, lineY);
+                        offset += Character.charCount(codepoint);
+                    }
+                    cell.place(before, pen.x);
+                }
+                shaped.resolvePositions();
+            }
+            for (int offset = 0; shaped == null && offset < lineText.length(); ) {
                 int source = spec.start() + offset;
                 int codepoint = lineText.codePointAt(offset);
                 int units = Character.charCount(codepoint);
@@ -664,12 +717,7 @@ public final class Font {
                     }
                     advances[source + units - 1] = pen.x;
                 }
-                if (glyph != null && glyph.width() > 0 && glyph.height() > 0) {
-                    sources[quads.size()] = Math.min(source, spec.end());
-                    Rect bounds = new Rect(lineX + pen.origin + glyph.offsetX(),
-                            lineY + ascent + glyph.offsetY(), glyph.width(), glyph.height());
-                    quads.add(new TextGlyph(bounds, glyph.uv()));
-                }
+                appendGlyph(quads, sources, Math.min(source, spec.end()), glyph, lineX + pen.origin, lineY);
                 offset += units;
             }
             float visibleWidth = width + extraSpace * spaces;
@@ -678,7 +726,15 @@ public final class Font {
         }
         firstGlyph[specs.size()] = quads.size();
         return new TextLayout(this, text, style, new Size(maxWidth, specs.size() * resolvedLineHeight),
-                resolvedLineHeight, quads, lines, advances, sources, firstGlyph);
+                resolvedLineHeight, quads, lines, advances, sources, firstGlyph, visual);
+    }
+
+    private void appendGlyph(List<TextGlyph> quads, int[] sources, int source, Glyph glyph, float x, float y) {
+        if (glyph != null && glyph.width() > 0 && glyph.height() > 0) {
+            sources[quads.size()] = source;
+            Rect bounds = new Rect(x + glyph.offsetX(), y + ascent + glyph.offsetY(), glyph.width(), glyph.height());
+            quads.add(new TextGlyph(bounds, glyph.uv()));
+        }
     }
 
     private static int spaceCount(String text) {
@@ -692,13 +748,13 @@ public final class Font {
         return count;
     }
 
-    private List<LineSpec> wrapLines(String text, TextStyle style) {
+    private List<LineSpec> wrapLines(String text, TextStyle style, BreakIterator clusters) {
         List<LineSpec> lines = new ArrayList<>();
         int start = 0;
         while (true) {
             int newline = text.indexOf('\n', start);
             int end = newline < 0 ? text.length() : newline;
-            wrapParagraph(text, start, end, style, lines);
+            wrapParagraph(text, start, end, style, lines, clusters);
             if (lines.size() == style.maxLines()) {
                 LineSpec last = lines.getLast();
                 if (style.overflow() == TextOverflow.ELLIPSIS && (newline >= 0 || !last.paragraphEnd())) {
@@ -714,19 +770,20 @@ public final class Font {
         return lines;
     }
 
-    private void wrapParagraph(String text, int start, int end, TextStyle style, List<LineSpec> lines) {
+    private void wrapParagraph(String text, int start, int end, TextStyle style, List<LineSpec> lines,
+                               BreakIterator clusters) {
         float maxWidth = style.maxWidth();
         if (start == end || maxWidth <= 0) {
             String paragraph = text.substring(start, end);
-            lines.add(new LineSpec(start, end, paragraph, true, measure(paragraph).width()));
+            lines.add(new LineSpec(start, end, paragraph, true, measureSimple(paragraph).width()));
             return;
         }
         while (start < end && (style.maxLines() == 0 || lines.size() < style.maxLines())) {
-            LineBreak lineBreak = findLineBreak(text, start, end, maxWidth);
+            LineBreak lineBreak = findLineBreak(text, start, end, maxWidth, clusters);
             int lineEnd = lineBreak.end();
             int next = lineEnd;
             while (next < end && (text.charAt(next) == ' ' || text.charAt(next) == '\t')) {
-                next++;
+                next = clusters == null ? next + 1 : Math.min(end, clusters.following(next));
             }
             lines.add(new LineSpec(start, lineEnd, text.substring(start, lineEnd),
                     next == end, lineBreak.width()));
@@ -734,16 +791,21 @@ public final class Font {
         }
     }
 
-    private LineBreak findLineBreak(String paragraph, int start, int limit, float maxWidth) {
+    private LineBreak findLineBreak(String paragraph, int start, int limit, float maxWidth, BreakIterator clusters) {
         int end = start;
         int lastBreak = -1;
         float lastBreakWidth = 0;
         LinePen pen = new LinePen();
         while (end < limit) {
             int codepoint = paragraph.codePointAt(end);
-            int next = end + Character.charCount(codepoint);
+            int next = clusters == null ? end + Character.charCount(codepoint)
+                    : Math.min(limit, clusters.following(end));
             float before = pen.x;
-            pen.advance(codepoint, 0);
+            if (next == end + Character.charCount(codepoint)) {
+                pen.advance(codepoint, 0);
+            } else {
+                pen.advanceCluster(VisualLine.cluster(paragraph, end, next, this), 0);
+            }
             if (pen.x > maxWidth) {
                 if (end == start) {
                     return new LineBreak(next, Math.max(0, pen.x));
@@ -778,10 +840,15 @@ public final class Font {
             }
             keep = 0;
             LinePen pen = new LinePen();
+            BreakIterator clusters = VisualLine.required(text) ? VisualLine.boundaries(text) : null;
             for (int index = 0; index < text.length(); ) {
-                int codepoint = text.codePointAt(index);
-                index += Character.charCount(codepoint);
-                pen.advance(codepoint, 0);
+                if (clusters == null) {
+                    pen.advance(text.charAt(index++), 0);
+                } else {
+                    int next = clusters.following(index);
+                    pen.advanceCluster(VisualLine.cluster(text, index, next, this), 0);
+                    index = next;
+                }
                 float width = pen.x;
                 int previous = pen.previous;
                 for (int suffix = 0; suffix < ellipsis.length(); suffix++) {
@@ -796,7 +863,7 @@ public final class Font {
         }
         String truncated = text.substring(0, keep) + ellipsis;
         return new LineSpec(line.start(), line.start() + keep, truncated, true,
-                measure(truncated).width());
+                measureSimple(truncated).width());
     }
 
     private final class LinePen {
@@ -804,8 +871,16 @@ public final class Font {
         private float origin;
         private int previous = -1;
 
+        void advanceCluster(String cluster, float extraSpace) {
+            for (int i = 0; i < cluster.length(); ) {
+                int codepoint = cluster.codePointAt(i);
+                advance(codepoint, extraSpace);
+                i += Character.charCount(codepoint);
+            }
+        }
+
         Glyph advance(int codepoint, float extraSpace) {
-            if (codepoint == '\r') {
+            if (codepoint == '\r' || codepoint >= 0x300 && Character.getType(codepoint) == Character.FORMAT) {
                 return null;
             }
             Glyph glyph = glyph(codepoint == '\t' ? ' ' : codepoint);
@@ -815,6 +890,10 @@ public final class Font {
                 }
                 previous = -1;
                 return null;
+            }
+            if (codepoint >= 0x300 && Character.getType(codepoint) == Character.NON_SPACING_MARK) {
+                origin = x;
+                return glyph;
             }
             if (previous >= 0) {
                 x += letterSpacing + kerning(previous, codepoint);
@@ -1004,6 +1083,7 @@ public final class Font {
         appendRange(codepoints, 0x20, 0x7E);
         appendRange(codepoints, 0xA0, 0xFF);
         appendRange(codepoints, 0x400, 0x4FF);
+        appendRange(codepoints, 0x5D0, 0x5EA);
         int[] extras = {0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D,
                 0x2022, 0x2026, 0x20AC, 0x2116};
         for (int extra : extras) {

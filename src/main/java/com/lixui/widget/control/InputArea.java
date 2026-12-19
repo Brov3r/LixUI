@@ -218,7 +218,7 @@ public class InputArea extends Input {
         }
         TextStyle textStyle = textStyle(content);
         TextLayout layout = font.layoutBlockRelative(displayText(), textStyle);
-        int displayCaret = displayIndexForRaw(caretIndex());
+        int displayCaret = displayCaret();
         ensureCaretVisible(layout, content, font, displayCaret);
         float textLeft = content.x() - horizontalScroll;
         float textTop = content.y() - verticalScroll;
@@ -265,6 +265,9 @@ public class InputArea extends Input {
      */
     @Override
     protected boolean onKeyPressed(Key key, Modifiers modifiers, boolean repeat) {
+        if (consumeCompositionKey(key)) {
+            return true;
+        }
         if (!isEnabled()) {
             return false;
         }
@@ -372,7 +375,7 @@ public class InputArea extends Input {
                              int displayCaret, float textLeft, float textTop) {
         Color textColor = widgetStyle.text(state());
         drawTextBackground(renderer, layout, widgetStyle, content, textLeft, textTop);
-        if (hasSelection()) {
+        if (hasSelection() && !composing()) {
             int first = layout.lineAtY(content.y() - textTop);
             int last = layout.lineAtY(content.bottom() - textTop);
             int start = Math.max(displayIndexForRaw(selectionStart()), layout.lines().get(first).start());
@@ -381,7 +384,7 @@ public class InputArea extends Input {
                 drawSelection(renderer, layout, widgetStyle, start, end, textLeft, textTop);
             }
         }
-        if (rawText().isEmpty()) {
+        if (layout.text().isEmpty()) {
             if (!placeholder().isEmpty()) {
                 renderer.text(font, placeholder(), textLeft, textTop,
                         placeholderColor(widgetStyle), textStyle);
@@ -390,7 +393,8 @@ public class InputArea extends Input {
             drawText(renderer, font, layout, textStyle, layout.text(), textColor,
                     textLeft, textTop);
         }
-        if (!isEnabled() || !isFocused() || hasSelection()
+        drawComposition(renderer, layout, displayCaret, textLeft, textTop, caretWidth(font), textColor);
+        if (!isEnabled() || !isFocused() || hasSelection() && !composing()
                 || !isCaretVisible(frame.elapsedSeconds())) {
             return;
         }
@@ -443,6 +447,13 @@ public class InputArea extends Input {
     protected final TextStyle textStyle(Rect content) {
         return new TextStyle(wrap ? content.width() : 0, 0, 0, TextOverflow.CLIP,
                 HorizontalAlignment.LEFT, VerticalAlignment.TOP);
+    }
+
+    @Override
+    TextLayout navigationLayout(Font font) {
+        WidgetStyle style = resolvedStyle();
+        return style == null ? super.navigationLayout(font)
+                : font.layoutBlockRelative(rawText(), textStyle(textRect(style)));
     }
 
     private void ensureCaretVisible(TextLayout layout, Rect content, Font font, int displayCaret) {

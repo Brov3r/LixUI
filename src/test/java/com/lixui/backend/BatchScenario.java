@@ -65,15 +65,15 @@ public final class BatchScenario {
         int[] stencil = {0, 0, 0, 0, 0, 0, 1, 1, 0, 0};
         assertEquals(counts.length, batches.size());
         assertEquals(batches.size(), backend.drawCallCount());
-        int first = 0;
+        // The pop reuses the push's six vertices; later draws follow the masked fill.
+        int[] first = {0, 12, 18, 30, 36, 42, 48, 42, 54, 60};
         for (int index = 0; index < counts.length; index++) {
             Object batch = batches.get(index);
-            assertEquals(first, value(batch, "firstVertex"));
+            assertEquals(first[index], value(batch, "firstVertex"));
             assertEquals(counts[index], value(batch, "vertexCount"));
             assertEquals(stencil[index], value(batch, "stencilRef"));
             String action = index == 5 ? "PUSH" : index == 7 ? "POP" : "DRAW";
             assertEquals(action, value(batch, "action").toString());
-            first += counts[index];
         }
     }
 

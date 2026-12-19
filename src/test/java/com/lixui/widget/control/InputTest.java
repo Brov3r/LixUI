@@ -51,6 +51,71 @@ class InputTest {
     private static final Modifiers CTRL_SHIFT = new Modifiers(true, true, false, false);
 
     @Test
+    void keepsCaretOutsideAClusterFormedByInsertion() {
+        Input input = new Input("👩💻");
+        input.setCaretIndex(2);
+        input.insertText("\u200D", false);
+        assertEquals("👩‍💻", input.rawText());
+        assertEquals(5, input.caretIndex());
+        assertFalse(input.hasSelection());
+        input.onKeyPressed(Key.BACKSPACE, Modifiers.NONE, false);
+        assertEquals("", input.rawText());
+    }
+
+    @Test
+    void previewsImeTextWithoutPublishingItAndCommitsAsOneUndoStep() {
+        InputState queue = new InputState();
+        try (WidgetManager manager = new WidgetManager(queue, new TestBackend())) {
+            for (Input field : List.of(new Input(), new InputArea(), new InputCode())) {
+                manager.add(field);
+                manager.focus(field);
+                field.setText("abc");
+                field.setSelection(1, 2);
+                int[] changes = {0};
+                field.setOnChange(value -> changes[0]++);
+                queue.textComposition("", "かな", 1);
+                queue.keyPressed(Key.ENTER, Modifiers.NONE, false);
+                manager.update(0);
+                assertEquals("aかなc", field.displayText());
+                assertEquals(2, field.displayCaret());
+                assertEquals("abc", field.rawText());
+                assertEquals(0, changes[0]);
+                queue.textComposition("仮名", "", 0);
+                manager.update(0);
+                assertEquals("a仮名c", field.rawText());
+                assertEquals(1, changes[0]);
+                queue.keyPressed(Key.Z, CTRL, false);
+                manager.update(0);
+                assertEquals("abc", field.rawText());
+                assertEquals(1, field.selectionStart());
+                assertEquals(2, field.selectionEnd());
+            }
+        }
+    }
+
+    @Test
+    void hidesSecretCompositionAndCancelsItOnWindowBlur() {
+        InputState queue = new InputState();
+        try (WidgetManager manager = new WidgetManager(queue, new TestBackend())) {
+            Input field = new Input("a");
+            field.setSecret(true);
+            manager.add(field);
+            manager.focus(field);
+            queue.textComposition("", "😀a", 2);
+            manager.update(0);
+            assertEquals("***", field.displayText());
+            assertEquals(2, field.displayCaret());
+            queue.focusChanged(false);
+            queue.textComposition("x", "", 0);
+            queue.focusChanged(true);
+            manager.update(0);
+            assertEquals("*", field.displayText());
+            assertEquals("a", field.rawText());
+            assertThrows(IllegalArgumentException.class, () -> queue.textComposition("", "😀", 1));
+        }
+    }
+
+    @Test
     void typesAndDeletesWholeCodePoints() {
         try (WidgetManager manager = manager(new TestBackend(), new ClipboardPlatform())) {
             Input input = new Input();

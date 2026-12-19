@@ -398,7 +398,7 @@ public class Button extends Panel {
      */
     @Override
     protected boolean onKeyPressed(Key key, Modifiers modifiers, boolean repeat) {
-        if (key == Key.ENTER) {
+        if (key == Key.ENTER || key == Key.KEYPAD_ENTER) {
             if (!repeat) {
                 click();
             }
@@ -431,6 +431,14 @@ public class Button extends Panel {
             click();
         }
         return true;
+    }
+
+    /**
+     * Cancels a pending Space activation on window deactivation.
+     */
+    @Override
+    protected void onWindowFocusLost() {
+        spacePressed = false;
     }
 
     /**

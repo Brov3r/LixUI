@@ -67,11 +67,29 @@ vec4 paintColor() {
     }
     return gradientColor(position);
 }
-void main() {
-    float distance = vRadius < 0.0 ? length(vLocal / vHalfSize) - 1.0
-                                  : roundedBoxSdf(vLocal, vHalfSize, vRadius);
+float shapeCoverage(vec2 halfSize, float radius, vec2 pixel) {
+    // Both opposite edges can cross the same pixel, where the SDF derivative cancels.
+    if (radius >= 0.0 && any(lessThan(halfSize, pixel))) {
+        vec2 span = min(halfSize, vLocal + pixel * 0.5) - max(-halfSize, vLocal - pixel * 0.5);
+        vec2 overlap = clamp(span / pixel, 0.0, 1.0);
+        return overlap.x * overlap.y;
+    }
+    float distance = radius < 0.0 ? length(vLocal / halfSize) - 1.0
+                                 : roundedBoxSdf(vLocal, halfSize, radius);
     float antialias = max(fwidth(distance), 0.0001);
-    float coverage = clamp(0.5 - distance / antialias, 0.0, 1.0);
+    return clamp(0.5 - distance / antialias, 0.0, 1.0);
+}
+void main() {
+    vec2 pixel = max(fwidth(vLocal), vec2(0.0001));
+    vec2 outer = abs(vHalfSize);
+    float coverage = shapeCoverage(outer, vRadius, pixel);
+    if (vHalfSize.x < 0.0) {
+        float width = uPaint[6].x == 0.0 ? vUv.x : vColor.r;
+        vec2 inner = outer - width;
+        if (min(inner.x, inner.y) > 0.0) {
+            coverage -= shapeCoverage(inner, max(0.0, vRadius - width), pixel);
+        }
+    }
     vec4 color = paintColor();
     float alpha = color.a * coverage;
     if (alpha <= 0.0) {

@@ -51,6 +51,7 @@ public final class OpenGlBackend implements RenderBackend {
     private int program;
     private int vertexArray;
     private int vertexBuffer;
+    private int vertexCapacity;
     private int viewportLocation;
     private int textureLocation;
     private int paintLocation;
@@ -86,6 +87,16 @@ public final class OpenGlBackend implements RenderBackend {
      */
     @Override
     public boolean supportsAnalyticShapes() {
+        return true;
+    }
+
+    /**
+     * Enables analytic rectangle contours.
+     *
+     * @return true for fills and strokes with any number of gradient stops
+     */
+    @Override
+    public boolean supportsRectContours() {
         return true;
     }
 
@@ -298,7 +309,11 @@ public final class OpenGlBackend implements RenderBackend {
         GL30.glBindVertexArray(vertexArray);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vertexBuffer);
         vertices.flip();
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, vertices, GL15.GL_STREAM_DRAW);
+        if (vertexCapacity < vertices.remaining()) {
+            vertexCapacity = vertices.capacity();
+            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, (long) vertexCapacity * Float.BYTES, GL15.GL_STREAM_DRAW);
+        }
+        GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, vertices);
         vertices.clear();
 
         GL20.glUseProgram(program);

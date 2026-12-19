@@ -86,6 +86,16 @@ public final class OpenGlLayer implements RenderBackend {
     }
 
     /**
+     * Enables analytic rectangle contours in the layer.
+     *
+     * @return true for fills and strokes with any number of gradient stops
+     */
+    @Override
+    public boolean supportsRectContours() {
+        return true;
+    }
+
+    /**
      * Reports support for gradients on arbitrary meshes.
      *
      * @return true for per-fragment mesh paint

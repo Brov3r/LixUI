@@ -1,5 +1,7 @@
 package com.lixui.platform;
 
+import com.lixui.geometry.Rect;
+
 import java.awt.Desktop;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -73,6 +75,14 @@ public interface UiPlatform {
      * @throws NullPointerException if {@code cursor} is null
      */
     void setCursor(Cursor cursor);
+
+    /**
+     * Positions the native input method candidate window near the focused text caret.
+     *
+     * @param bounds caret rectangle in logical window coordinates
+     */
+    default void setTextInputArea(Rect bounds) {
+    }
 
     /**
      * Selects a custom pointer image. Adapters without image support use the default pointer.

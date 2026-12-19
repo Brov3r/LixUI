@@ -272,6 +272,18 @@ public final class UiContext implements AutoCloseable {
     }
 
     /**
+     * Reports the focused editor's caret to the platform input method.
+     *
+     * @param bounds caret rectangle in logical viewport units
+     * @throws IllegalStateException if the context is closed
+     * @throws NullPointerException if the rectangle is null
+     */
+    public void setTextInputArea(Rect bounds) {
+        ensureOpen();
+        platform.setTextInputArea(Objects.requireNonNull(bounds, "bounds"));
+    }
+
+    /**
      * Sets the pointer used when no hovered widget requests a specific cursor.
      *
      * @param cursor custom default image, or null for the system pointer

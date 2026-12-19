@@ -37,6 +37,7 @@ import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties;
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
 import org.lwjgl.vulkan.VkPresentInfoKHR;
+import org.lwjgl.vulkan.VkQueryPoolCreateInfo;
 import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkQueueFamilyProperties;
 import org.lwjgl.vulkan.VkRenderPassBeginInfo;
@@ -89,6 +90,11 @@ final class VulkanRenderer implements AutoCloseable {
     private int logicalWidth;
     private int logicalHeight;
     private boolean swapchainDirty = true;
+    private FrameTimings timings;
+    private long timestampPool;
+    private long timestampMask;
+    private double timestampPeriod;
+    private int pendingTimestamp = -1;
 
     VulkanRenderer(long window, InputState input, UiPlatform platform) {
         this.window = window;
@@ -122,6 +128,47 @@ final class VulkanRenderer implements AutoCloseable {
         return scene;
     }
 
+    void enableTimings(FrameTimings samples) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer count = stack.mallocInt(1);
+            VK10.vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, count, null);
+            VkQueueFamilyProperties.Buffer families = VkQueueFamilyProperties.malloc(count.get(0), stack);
+            VK10.vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, count, families);
+            int bits = families.get(queueFamily).timestampValidBits();
+            if (bits == 0) {
+                throw new IllegalStateException("Graphics queue does not support GPU timestamps.");
+            }
+            timestampMask = -1L >>> (64 - bits);
+            VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.malloc(stack);
+            VK10.vkGetPhysicalDeviceProperties(physicalDevice, properties);
+            timestampPeriod = properties.limits().timestampPeriod();
+            LongBuffer pool = stack.mallocLong(1);
+            VkQueryPoolCreateInfo info = VkQueryPoolCreateInfo.calloc(stack).sType$Default()
+                    .queryType(VK10.VK_QUERY_TYPE_TIMESTAMP).queryCount(2);
+            check(VK10.vkCreateQueryPool(device, info, null, pool), "Create GPU timestamp pool");
+            timestampPool = pool.get(0);
+            timings = samples;
+        }
+    }
+
+    void finishTimings() {
+        if (pendingTimestamp >= 0) {
+            check(VK10.vkWaitForFences(device, frameFence, true, -1L), "Wait for final timestamps");
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                readTimings(stack);
+            }
+        }
+    }
+
+    private void readTimings(MemoryStack stack) {
+        LongBuffer ticks = stack.mallocLong(2);
+        check(VK10.vkGetQueryPoolResults(device, timestampPool, 0, 2, ticks, Long.BYTES,
+                VK10.VK_QUERY_RESULT_64_BIT), "Read GPU timestamps");
+        long elapsed = (ticks.get(1) - ticks.get(0)) & timestampMask;
+        timings.gpu(pendingTimestamp, Math.round(elapsed * timestampPeriod));
+        pendingTimestamp = -1;
+    }
+
     boolean render() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             IntBuffer width = stack.mallocInt(1);
@@ -147,14 +194,26 @@ final class VulkanRenderer implements AutoCloseable {
                     ? 0
                     : (now - previousFrameNanos) / 1_000_000_000f;
             previousFrameNanos = now;
+            int sample = timings == null ? -1 : timings.index();
+            long start = sample < 0 ? 0 : System.nanoTime();
             check(VK10.vkWaitForFences(device, frameFence, true, -1L), "Wait for frame");
+            if (sample >= 0) {
+                timings.waited(System.nanoTime() - start);
+            }
+            if (pendingTimestamp >= 0) {
+                readTimings(stack);
+            }
             scene.resize(new Viewport(framebufferWidth, framebufferHeight,
                     logicalWidth, logicalHeight));
             scene.update(deltaSeconds);
 
             IntBuffer imageIndex = stack.mallocInt(1);
+            start = sample < 0 ? 0 : System.nanoTime();
             int acquired = KHRSwapchain.vkAcquireNextImageKHR(
                     device, swapchain, -1L, imageAvailable, VK10.VK_NULL_HANDLE, imageIndex);
+            if (sample >= 0) {
+                timings.acquired(System.nanoTime() - start);
+            }
             if (acquired == KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR) {
                 swapchainDirty = true;
                 return false;
@@ -177,6 +236,7 @@ final class VulkanRenderer implements AutoCloseable {
             // Reset only after acquisition succeeds, otherwise an out-of-date swapchain would leave it unsignaled.
             check(VK10.vkResetFences(device, frameFence), "Reset frame fence");
             check(VK10.vkQueueSubmit(queue, submit, frameFence), "Submit frame commands");
+            pendingTimestamp = sample;
 
             VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack)
                     .sType$Default()
@@ -184,7 +244,11 @@ final class VulkanRenderer implements AutoCloseable {
                     .swapchainCount(1)
                     .pSwapchains(stack.longs(swapchain))
                     .pImageIndices(imageIndex);
+            start = sample < 0 ? 0 : System.nanoTime();
             int presented = KHRSwapchain.vkQueuePresentKHR(queue, present);
+            if (sample >= 0) {
+                timings.presented(System.nanoTime() - start);
+            }
             if (presented == KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR
                     || presented == KHRSwapchain.VK_SUBOPTIMAL_KHR) {
                 swapchainDirty = true;
@@ -209,6 +273,10 @@ final class VulkanRenderer implements AutoCloseable {
         if (device != null) {
             // Cleanup must also proceed after device loss.
             VK10.vkDeviceWaitIdle(device);
+            if (timestampPool != VK10.VK_NULL_HANDLE) {
+                VK10.vkDestroyQueryPool(device, timestampPool, null);
+                timestampPool = VK10.VK_NULL_HANDLE;
+            }
             if (scene != null) {
                 try {
                     scene.close();
@@ -796,6 +864,10 @@ final class VulkanRenderer implements AutoCloseable {
             VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo.calloc(stack).sType$Default();
             check(VK10.vkBeginCommandBuffer(command, begin), "Begin command buffer");
 
+            if (timings != null) {
+                VK10.vkCmdResetQueryPool(command, timestampPool, 0, 2);
+                VK10.vkCmdWriteTimestamp(command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestampPool, 0);
+            }
             layer.beginFrame(command);
             try {
                 scene.render();
@@ -828,6 +900,9 @@ final class VulkanRenderer implements AutoCloseable {
             VK10.vkCmdBeginRenderPass(command, renderPassBegin, VK10.VK_SUBPASS_CONTENTS_INLINE);
             layer.composite(command);
             VK10.vkCmdEndRenderPass(command);
+            if (timings != null) {
+                VK10.vkCmdWriteTimestamp(command, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestampPool, 1);
+            }
             check(VK10.vkEndCommandBuffer(command), "End command buffer");
         }
     }

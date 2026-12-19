@@ -6,5 +6,5 @@ package com.lixui.input.event;
  */
 public sealed interface InputEvent permits PointerMoved, PointerEntered, PointerExited,
         PointerPressed, PointerReleased, PointerScrolled, KeyPressed, KeyReleased, CharTyped,
-        FocusChanged {
+        FocusChanged, TextComposition {
 }

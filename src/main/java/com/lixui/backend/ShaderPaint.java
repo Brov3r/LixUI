@@ -5,6 +5,7 @@ import com.lixui.graphics.GradientStop;
 import com.lixui.graphics.Paint;
 import com.lixui.render.command.DrawCommand;
 import com.lixui.render.command.MeshCommand;
+import com.lixui.render.command.RectContourCommand;
 import com.lixui.render.command.ShapeCommand;
 
 import java.nio.FloatBuffer;
@@ -32,6 +33,9 @@ public final class ShaderPaint {
         Objects.requireNonNull(command, "command");
         if (command instanceof MeshCommand mesh) {
             return mesh.gradient();
+        }
+        if (command instanceof RectContourCommand contour) {
+            return contour.paint() instanceof Paint.Solid ? null : contour.paint();
         }
         return command instanceof ShapeCommand shape && !(shape.paint() instanceof Paint.Solid)
                 ? shape.paint() : null;

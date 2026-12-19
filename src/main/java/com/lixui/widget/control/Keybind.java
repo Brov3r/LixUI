@@ -420,6 +420,14 @@ public final class Keybind extends Panel {
     }
 
     /**
+     * Stops listening for a shortcut when the host window loses focus.
+     */
+    @Override
+    protected void onWindowFocusLost() {
+        capturing = false;
+    }
+
+    /**
      * Cancels capture when the field loses focus without changing the binding.
      *
      * @param focused true when the field gained focus
@@ -446,7 +454,7 @@ public final class Keybind extends Panel {
         if (!capturing) {
             return false;
         }
-        if (repeat) {
+        if (repeat || key == Key.UNKNOWN) {
             return true;
         }
         if (key == Key.ESCAPE) {

@@ -964,7 +964,7 @@ public final class RenderManager {
 
     /**
      * Fills a rectangle.
-     * Supporting backends evaluate gradients with up to four stops and transformed shapes on the GPU.
+     * Supporting backends evaluate gradients and transformed shapes on the GPU.
      * Other backends and paints use the tessellated path, except for translated solid rectangles.
      *
      * @param bounds rectangle to fill
@@ -982,6 +982,8 @@ public final class RenderManager {
             drawList.rect(translatedBounds(bounds, transform), solid.color());
         } else if (backend.supportsAnalyticShapes() && ShapeCommand.supportsPaint(paint)) {
             drawList.shape(bounds, 0, false, paint, transform);
+        } else if (backend.supportsRectContours()) {
+            drawList.contour(bounds, 0, 0, paint, transform);
         } else {
             drawMesh(tessellator.fillRect(bounds, meshPaint(paint)), paint);
         }
@@ -989,7 +991,7 @@ public final class RenderManager {
 
     /**
      * Fills a rounded rectangle.
-     * Supporting backends evaluate gradients with up to four stops and transformed shapes on the GPU.
+     * Supporting backends evaluate gradients and transformed shapes on the GPU.
      * Other backends and paints use the tessellated path, except for translated solid rectangles.
      *
      * @param bounds rectangle to fill
@@ -1010,6 +1012,8 @@ public final class RenderManager {
             drawList.roundedRect(translatedBounds(bounds, transform), radius, solid.color());
         } else if (backend.supportsAnalyticShapes() && ShapeCommand.supportsPaint(paint)) {
             drawList.shape(bounds, radius, false, paint, transform);
+        } else if (backend.supportsRectContours()) {
+            drawList.contour(bounds, radius, 0, paint, transform);
         } else {
             drawMesh(tessellator.fillRoundedRect(bounds, radius, meshPaint(paint)), paint);
         }
@@ -1133,11 +1137,7 @@ public final class RenderManager {
      * @throws IllegalStateException if no frame is in progress
      */
     public void strokeRect(Rect bounds, float width, Paint paint) {
-        Objects.requireNonNull(bounds, "bounds");
-        Objects.requireNonNull(paint, "paint");
-        paint = applyOpacity(paint);
-        ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokeRect(bounds, width, meshPaint(paint)), paint);
+        strokeRoundedRect(bounds, 0, width, paint);
     }
 
     /**
@@ -1157,7 +1157,17 @@ public final class RenderManager {
         paint = applyOpacity(paint);
         ShapeTessellator.validateRadius(radius);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokeRoundedRect(bounds, radius, width, meshPaint(paint)), paint);
+        DrawList target = list();
+        if (bounds.isEmpty()) {
+            return;
+        }
+        if (backend.supportsRectContours()) {
+            target.contour(bounds, radius, width, paint, currentTransform());
+        } else if (radius == 0) {
+            drawMesh(tessellator.strokeRect(bounds, width, meshPaint(paint)), paint);
+        } else {
+            drawMesh(tessellator.strokeRoundedRect(bounds, radius, width, meshPaint(paint)), paint);
+        }
     }
 
     /**

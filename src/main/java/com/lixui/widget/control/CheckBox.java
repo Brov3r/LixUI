@@ -481,6 +481,14 @@ public class CheckBox extends Panel {
     }
 
     /**
+     * Cancels a pending Space toggle on window deactivation.
+     */
+    @Override
+    protected void onWindowFocusLost() {
+        spacePressed = false;
+    }
+
+    /**
      * Cancels a pending Space toggle when focus is lost.
      *
      * @param focused whether this widget gained focus

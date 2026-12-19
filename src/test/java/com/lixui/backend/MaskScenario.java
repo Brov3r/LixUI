@@ -182,7 +182,8 @@ public final class MaskScenario {
                     renderer.popClip();
                 }
                 case 512 -> renderer.pushMaskEllipse(new Point(58, 8), 22, 16);
-                default -> renderer.pushMaskRect(SCREEN);
+                // Vary the geometry so identical-mask elimination cannot bypass stencil compaction.
+                default -> renderer.pushMaskRect(new Rect(0, 0, 64 + depth, 64));
             }
         }
         renderer.rect(new Rect(0, 4, 64, 8), RED);

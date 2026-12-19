@@ -2,6 +2,7 @@ package com.lixui.backend.opengl;
 
 import com.lixui.widget.testsupport.TestViewports;
 import com.lixui.backend.BatchScenario;
+import com.lixui.backend.ContourScenario;
 import com.lixui.backend.GradientScenario;
 import com.lixui.backend.MaskScenario;
 import com.lixui.backend.MipmapScenario;
@@ -73,6 +74,10 @@ class OpenGlBackendTest {
                 GradientScenario.draw(renderer);
                 renderer.end();
                 GradientScenario.verify(OpenGlBackendTest::assertPixel);
+                renderer.begin();
+                ContourScenario.draw(renderer);
+                renderer.end();
+                ContourScenario.verify(OpenGlBackendTest::assertPixel);
                 Texture nearest = MipmapScenario.stripes(renderer, TextureFilter.NEAREST);
                 Texture linear = MipmapScenario.stripes(renderer, TextureFilter.LINEAR);
                 clear();

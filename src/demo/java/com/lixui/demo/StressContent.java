@@ -84,6 +84,7 @@ final class StressContent extends Widget {
 
     private static DemoScrollPage scrolling(BenchmarkScenario scenario) {
         Widget content = scenario.create(scenario.maximumCount());
+        content.setVirtualized(true);
         if (content instanceof Box box) {
             box.setIndexedHitTesting(true);
         }

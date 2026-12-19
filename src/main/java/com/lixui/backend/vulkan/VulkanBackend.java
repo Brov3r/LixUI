@@ -181,6 +181,16 @@ public final class VulkanBackend implements RenderBackend {
     }
 
     /**
+     * Enables analytic rectangle contours.
+     *
+     * @return true for fills and strokes with any number of gradient stops
+     */
+    @Override
+    public boolean supportsRectContours() {
+        return true;
+    }
+
+    /**
      * Enables per-fragment paint on triangle meshes.
      *
      * @return true for arbitrary gradient stop counts
@@ -531,8 +541,17 @@ public final class VulkanBackend implements RenderBackend {
             int reference = -1;
             long boundPipeline = VK10.VK_NULL_HANDLE;
             long boundSet = VK10.VK_NULL_HANDLE;
+            Rect appliedClip = null;
+            boolean clipVisible = false;
             for (DrawBatch<VulkanTexture> batch : batches) {
-                if (!applyScissor(scissor.get(0), batch.clip())) {
+                if (!batch.clip().equals(appliedClip)) {
+                    appliedClip = batch.clip();
+                    clipVisible = applyScissor(scissor.get(0), appliedClip);
+                    if (clipVisible) {
+                        VK10.vkCmdSetScissor(commandBuffer, 0, scissor);
+                    }
+                }
+                if (!clipVisible) {
                     continue;
                 }
                 if (previousStop != batch.firstStop() || !Objects.equals(previousPaint, batch.paint())) {
@@ -571,7 +590,6 @@ public final class VulkanBackend implements RenderBackend {
                     VK10.vkCmdBindDescriptorSets(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipelineLayout, 0, descriptorSet, null);
                 }
-                VK10.vkCmdSetScissor(commandBuffer, 0, scissor);
                 VK10.vkCmdDraw(commandBuffer, batch.vertexCount(), 1, batch.firstVertex(), 0);
                 drawCallCount++;
             }

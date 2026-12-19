@@ -11,6 +11,7 @@ import com.lixui.input.event.PointerMoved;
 import com.lixui.input.event.PointerPressed;
 import com.lixui.input.event.PointerReleased;
 import com.lixui.input.event.PointerScrolled;
+import com.lixui.input.event.TextComposition;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -158,6 +159,20 @@ public final class InputState {
      */
     public void charTyped(int codepoint) {
         add(new CharTyped(codepoint));
+    }
+
+    /**
+     * Queues an input method update. Hosts delivering commits via {@link #charTyped(int)}
+     * should pass an empty committed string to avoid duplicate insertion.
+     *
+     * @param committed finalized text to insert
+     * @param preedit replacement preview, or empty to clear it
+     * @param caret UTF-16 offset in the preview
+     * @throws NullPointerException if either string is null
+     * @throws IllegalArgumentException if the caret is outside the preview or splits a surrogate pair
+     */
+    public void textComposition(String committed, String preedit, int caret) {
+        add(new TextComposition(committed, preedit, caret));
     }
 
     /**

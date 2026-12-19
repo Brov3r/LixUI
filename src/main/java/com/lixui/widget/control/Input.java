@@ -7,6 +7,7 @@ import com.lixui.graphics.Color;
 import com.lixui.input.Key;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
+import com.lixui.input.event.TextComposition;
 import com.lixui.platform.Cursor;
 import com.lixui.render.RenderManager;
 import com.lixui.text.Font;
@@ -69,6 +70,8 @@ public class Input extends Panel {
     private final Deque<EditState> redoHistory = new ArrayDeque<>();
     private final Set<CharacterKind> allowedCharacters = EnumSet.allOf(CharacterKind.class);
     private String text;
+    private String preedit = "";
+    private int preeditCaret;
     private String placeholder = "";
     private HorizontalAlignment textAlignment = HorizontalAlignment.LEFT;
     private int maxLength;
@@ -392,6 +395,9 @@ public class Input extends Panel {
      */
     public final void setReadOnly(boolean readOnly) {
         this.readOnly = readOnly;
+        if (readOnly) {
+            preedit = "";
+        }
     }
 
     /**
@@ -460,12 +466,12 @@ public class Input extends Panel {
 
     /**
      * Moves the caret to the supplied index and collapses the selection.
-     * The index is clamped to the stored value and aligned to a code point boundary.
+     * The index is clamped to the stored value and aligned to a grapheme boundary.
      *
      * @param index UTF-16 index in the raw value
      */
     public final void setCaretIndex(int index) {
-        caret = clampIndex(index);
+        caret = graphemeStart(index);
         anchor = caret;
         resetBlink();
     }
@@ -499,7 +505,7 @@ public class Input extends Panel {
 
     /**
      * Selects the supplied range of the stored value.
-     * Both indexes are clamped to the raw value and aligned to code point boundaries; either index
+     * Both indexes are clamped to the raw value and aligned to grapheme boundaries; either index
      * may be larger, so the anchor keeps the original direction for later Shift navigation. Mask
      * literals are not part of the indexes.
      *
@@ -507,8 +513,8 @@ public class Input extends Panel {
      * @param end UTF-16 index where the selection ends
      */
     public final void setSelection(int start, int end) {
-        anchor = clampIndex(start);
-        caret = clampIndex(end);
+        anchor = graphemeStart(start);
+        caret = graphemeStart(end);
         resetBlink();
     }
 
@@ -648,12 +654,12 @@ public class Input extends Panel {
         }
         String display = displayText();
         TextLayout layout = font.layoutBlockRelative(display, TextStyle.DEFAULT);
-        TextLayout visibleLayout = text.isEmpty() && !placeholder.isEmpty()
+        TextLayout visibleLayout = display.isEmpty() && !placeholder.isEmpty()
                 ? font.layoutBlockRelative(placeholder, TextStyle.DEFAULT) : layout;
         float contentHeight = layout.size().height();
         float textTop = content.y() + (content.height() - contentHeight) / 2;
         float caretWidth = caretWidth(font);
-        int displayCaret = displayIndexForRaw(caret);
+        int displayCaret = displayCaret();
         ensureCaretVisible(layout, content.width(), caretWidth, displayCaret);
         float textLeft = content.x() - scrollX + horizontalOffset(visibleLayout, content);
         Point origin = absolutePosition();
@@ -681,6 +687,7 @@ public class Input extends Panel {
         if (button != MouseButton.LEFT) {
             return false;
         }
+        preedit = "";
         trackClick(x, y);
         if (clickCount >= 3) {
             selectAll();
@@ -782,6 +789,9 @@ public class Input extends Panel {
      */
     @Override
     protected boolean onKeyPressed(Key key, Modifiers modifiers, boolean repeat) {
+        if (consumeCompositionKey(key)) {
+            return true;
+        }
         if (!isEnabled()) {
             return false;
         }
@@ -840,7 +850,7 @@ public class Input extends Panel {
                 if (!shift && hasSelection()) {
                     moveCaret(selectionStart(), false);
                 } else {
-                    moveCaret(previousIndex(caret), shift);
+                    moveCaret(horizontalTarget(false), shift);
                 }
                 yield true;
             }
@@ -848,7 +858,7 @@ public class Input extends Panel {
                 if (!shift && hasSelection()) {
                     moveCaret(selectionEnd(), false);
                 } else {
-                    moveCaret(nextIndex(caret), shift);
+                    moveCaret(horizontalTarget(true), shift);
                 }
                 yield true;
             }
@@ -898,11 +908,82 @@ public class Input extends Panel {
                 || isLoneSurrogate(codepoint)) {
             return false;
         }
+        preedit = "";
         if (!allows(codepoint)) {
             return true;
         }
         insertText(new String(Character.toChars(codepoint)), false);
         return true;
+    }
+
+    /**
+     * Commits finalized input as one edit and previews the remaining candidate without
+     * modifying the stored value, selection or history.
+     *
+     * @param composition finalized text and replacement preview
+     */
+    @Override
+    protected void onTextComposition(TextComposition composition) {
+        preedit = "";
+        if (readOnly || !isEnabled()) {
+            return;
+        }
+        if (!composition.committed().isEmpty()) {
+            insertText(composition.committed(), false);
+        }
+        if (isFocused() && !readOnly && !composition.preedit().isEmpty()) {
+            resetBlink();
+            preedit = sanitize(composition.preedit());
+            preeditCaret = Math.min(preedit.length(),
+                    sanitize(composition.preedit().substring(0, composition.caret())).length());
+        }
+    }
+
+    final boolean consumeCompositionKey(Key key) {
+        if (preedit.isEmpty()) {
+            return false;
+        }
+        if (key == Key.ESCAPE) {
+            preedit = "";
+        }
+        return true;
+    }
+
+    final boolean composing() {
+        return !preedit.isEmpty();
+    }
+
+    final int displayCaret() {
+        return composing() ? displayIndexForRaw(selectionStart())
+                + (secret ? preedit.codePointCount(0, preeditCaret) : preeditCaret) : displayIndexForRaw(caret);
+    }
+
+    final void drawComposition(RenderManager renderer, TextLayout layout, int displayCaret,
+                               float left, float top, float width, Color color) {
+        if (!isFocused() || context() == null || readOnly) {
+            return;
+        }
+        Point origin = absolutePosition();
+        Point point = layout.caretPosition(displayCaret);
+        context().setTextInputArea(new Rect(origin.x() + left + point.x(), origin.y() + top + point.y(),
+                width, layout.lineHeight()));
+        if (composing()) {
+            int start = displayIndexForRaw(selectionStart());
+            int length = secret ? preedit.codePointCount(0, preedit.length()) : preedit.length();
+            for (Rect rect : layout.selectionRects(start, start + length)) {
+                renderer.rect(new Rect(left + rect.x(), top + rect.bottom() - 1, rect.width(), 1), color);
+            }
+        }
+    }
+
+    /**
+     * Discards the temporary input method preview on window deactivation.
+     */
+    @Override
+    protected void onWindowFocusLost() {
+        preedit = "";
+        dragging = false;
+        clickCount = 0;
     }
 
     /**
@@ -950,10 +1031,12 @@ public class Input extends Panel {
                              Font font, WidgetStyle widgetStyle,
                              int displayCaret, float textLeft, float textTop, float caretWidth) {
         Color textColor = widgetStyle.text(state());
-        drawSelection(renderer, layout, widgetStyle,
-                displayIndexForRaw(selectionStart()), displayIndexForRaw(selectionEnd()),
-                textLeft, textTop);
-        if (text.isEmpty()) {
+        if (!composing()) {
+            drawSelection(renderer, layout, widgetStyle,
+                    displayIndexForRaw(selectionStart()), displayIndexForRaw(selectionEnd()),
+                    textLeft, textTop);
+        }
+        if (layout.text().isEmpty()) {
             if (!placeholder.isEmpty()) {
                 renderer.text(font, placeholder, textLeft, textTop, placeholderColor(widgetStyle),
                         TextStyle.DEFAULT);
@@ -961,7 +1044,8 @@ public class Input extends Panel {
         } else {
             renderer.textLayout(layout, textLeft, textTop, index -> textColor);
         }
-        if (!isEnabled() || !isFocused() || hasSelection()
+        drawComposition(renderer, layout, displayCaret, textLeft, textTop, caretWidth, textColor);
+        if (!isEnabled() || !isFocused() || hasSelection() && !composing()
                 || !isCaretVisible(frame.elapsedSeconds())) {
             return;
         }
@@ -1173,7 +1257,7 @@ public class Input extends Panel {
      * @param extend true to keep the selection anchor
      */
     protected final void moveCaret(int index, boolean extend) {
-        caret = clampIndex(index);
+        caret = graphemeStart(index);
         if (!extend) {
             anchor = caret;
         }
@@ -1309,7 +1393,14 @@ public class Input extends Panel {
      * @return the display text
      */
     protected final String displayText() {
-        return formatText(secret);
+        String display = formatText(secret);
+        if (!composing()) {
+            return display;
+        }
+        String candidate = secret ? String.valueOf(secretCharacter).repeat(preedit.codePointCount(0, preedit.length()))
+                : preedit;
+        return display.substring(0, displayIndexForRaw(selectionStart())) + candidate
+                + display.substring(displayIndexForRaw(selectionEnd()));
     }
 
     /**
@@ -1754,6 +1845,9 @@ public class Input extends Panel {
 
     private void notifyChange() {
         boundaries = null;
+        // An insertion can join the preceding and following symbols into one grapheme.
+        caret = graphemeEnd(caret);
+        anchor = graphemeEnd(anchor);
         invalidateLayout();
         if (onChange != null) {
             onChange.accept(text());
@@ -1762,6 +1856,7 @@ public class Input extends Panel {
     }
 
     private void resetBlink() {
+        preedit = "";
         caretRevision++;
         blinkStart = lastElapsed;
     }
@@ -1799,7 +1894,11 @@ public class Input extends Panel {
         if (position <= 0) {
             return 0;
         }
-        return characterBoundaries().preceding(position);
+        // JDK 25's default preceding() can return DONE at the final boundary
+        // when a previous lookup already positioned the iterator there.
+        BreakIterator iterator = characterBoundaries();
+        iterator.following(position - 1);
+        return iterator.previous();
     }
 
     private int nextIndex(int index) {
@@ -1811,6 +1910,35 @@ public class Input extends Panel {
         return next == BreakIterator.DONE ? text.length() : next;
     }
 
+    private int graphemeStart(int index) {
+        int position = clampIndex(index);
+        if (position == 0 || position == text.length() || characterBoundaries().isBoundary(position)) {
+            return position;
+        }
+        return characterBoundaries().preceding(position);
+    }
+
+    private int horizontalTarget(boolean right) {
+        if (!secret && maskSlots.isEmpty() && font() != null && text.codePoints().anyMatch(Input::isRtl)) {
+            TextLayout layout = navigationLayout(font());
+            int next = layout.adjacentCaret(caret, right);
+            if (next != caret || !text.contains("\n") && layout.lines().size() == 1) {
+                return next;
+            }
+        }
+        return right ? nextIndex(caret) : previousIndex(caret);
+    }
+
+    private static boolean isRtl(int codepoint) {
+        byte direction = Character.getDirectionality(codepoint);
+        return direction == Character.DIRECTIONALITY_RIGHT_TO_LEFT
+                || direction == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC;
+    }
+
+    TextLayout navigationLayout(Font font) {
+        return font.layoutBlockRelative(text, TextStyle.DEFAULT);
+    }
+
     private BreakIterator characterBoundaries() {
         if (boundaries == null) {
             boundaries = BreakIterator.getCharacterInstance(Locale.ROOT);
@@ -1820,7 +1948,10 @@ public class Input extends Panel {
     }
 
     final int caretForDisplay(int displayIndex) {
-        int index = rawIndexForDisplay(displayIndex);
+        return graphemeEnd(rawIndexForDisplay(displayIndex));
+    }
+
+    private int graphemeEnd(int index) {
         if (index == 0 || index == text.length() || characterBoundaries().isBoundary(index)) {
             return index;
         }
@@ -1916,6 +2047,11 @@ public class Input extends Panel {
             return "";
         }
         int end = value.offsetByCodePoints(0, maxCodePoints);
+        BreakIterator iterator = BreakIterator.getCharacterInstance(Locale.ROOT);
+        iterator.setText(value);
+        if (!iterator.isBoundary(end)) {
+            end = iterator.preceding(end);
+        }
         return value.substring(0, end);
     }
 

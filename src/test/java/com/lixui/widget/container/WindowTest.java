@@ -9,6 +9,8 @@ import com.lixui.geometry.Rect;
 import com.lixui.input.InputState;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
+import com.lixui.input.event.PointerEntered;
+import com.lixui.input.event.PointerExited;
 import com.lixui.input.event.PointerMoved;
 import com.lixui.input.event.PointerPressed;
 import com.lixui.input.event.PointerReleased;
@@ -330,6 +332,29 @@ class WindowTest {
 
         assertEquals(10, window.bounds().x(), 0.001f);
         assertEquals(0, window.bounds().y(), 0.001f);
+    }
+
+    @Test
+    void pausesCapturedHeaderMovementOutsideTheWindowAndStillReleases() {
+        try (WidgetManager manager = manager()) {
+            Window window = createWindow(manager);
+            manager.handle(new PointerPressed(20, 20, MouseButton.LEFT, Modifiers.NONE));
+            manager.handle(new PointerMoved(760, 20));
+            Rect atEdge = window.bounds();
+            manager.handle(new PointerExited(800, 20));
+            manager.handle(new PointerMoved(1250, 40));
+            manager.layout();
+            assertEquals(atEdge, window.bounds());
+            assertSame(manager.context(), window.context());
+            manager.handle(new PointerEntered(790, 20));
+            manager.handle(new PointerMoved(600, 20));
+            assertEquals(590, window.bounds().x());
+            manager.handle(new PointerExited(800, 20));
+            manager.handle(new PointerReleased(950, 20, MouseButton.LEFT, Modifiers.NONE));
+            manager.handle(new PointerEntered(400, 20));
+            manager.handle(new PointerMoved(300, 20));
+            assertEquals(590, window.bounds().x());
+        }
     }
 
     @Test

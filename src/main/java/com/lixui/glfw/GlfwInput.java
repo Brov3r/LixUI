@@ -10,6 +10,7 @@ import org.lwjgl.glfw.GLFWCursorEnterCallback;
 import org.lwjgl.glfw.GLFWCursorPosCallback;
 import org.lwjgl.glfw.GLFWKeyCallback;
 import org.lwjgl.glfw.GLFWMouseButtonCallback;
+import org.lwjgl.glfw.GLFWPreeditCallback;
 import org.lwjgl.glfw.GLFWScrollCallback;
 import org.lwjgl.glfw.GLFWWindowFocusCallback;
 import org.lwjgl.system.Callback;
@@ -17,6 +18,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.DoubleBuffer;
+import java.nio.IntBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -44,6 +46,8 @@ public final class GlfwInput implements AutoCloseable {
     private GLFWCharCallback charCallback;
     private GLFWWindowFocusCallback focusCallback;
     private GLFWCursorEnterCallback cursorEnterCallback;
+    private GLFWPreeditCallback preeditCallback;
+    private GLFWPreeditCallback previousPreedit;
     private GLFWCursorPosCallback previousCursorPos;
     private GLFWMouseButtonCallback previousMouseButton;
     private GLFWScrollCallback previousScroll;
@@ -53,6 +57,8 @@ public final class GlfwInput implements AutoCloseable {
     private GLFWCursorEnterCallback previousCursorEnter;
     private float pointerX;
     private float pointerY;
+    private int pressedButtons;
+    private boolean outsideDuringCapture;
     private int installedCallbacks;
     private boolean closed;
 
@@ -134,7 +140,12 @@ public final class GlfwInput implements AutoCloseable {
             restore(cursorEnterCallback, previousCursorEnter,
                     value -> GLFW.glfwSetCursorEnterCallback(window, value));
         }
+        if (installedCallbacks > 7) {
+            restore(preeditCallback, previousPreedit, value -> GLFW.glfwSetPreeditCallback(window, value));
+        }
         installedCallbacks = 0;
+        free(preeditCallback);
+        preeditCallback = null;
         free(cursorPosCallback);
         free(mouseButtonCallback);
         free(scrollCallback);
@@ -182,11 +193,56 @@ public final class GlfwInput implements AutoCloseable {
         installedCallbacks = 6;
         previousCursorEnter = GLFW.glfwSetCursorEnterCallback(window, cursorEnterCallback);
         installedCallbacks = 7;
+        if (GLFW.Functions.SetPreeditCallback != MemoryUtil.NULL) {
+            preeditCallback = GLFWPreeditCallback.create(this::onPreedit);
+            previousPreedit = GLFW.glfwSetPreeditCallback(window, preeditCallback);
+            installedCallbacks = 8;
+        }
+    }
+
+    private void onPreedit(long handle, int count, long characters, int blocks, long sizes,
+                           int focusedBlock, int caret) {
+        StringBuilder preview = new StringBuilder();
+        int offset = 0;
+        if (count > 0 && characters != MemoryUtil.NULL) {
+            IntBuffer codes = MemoryUtil.memIntBuffer(characters, count);
+            for (int i = 0; i < count; i++) {
+                int code = codes.get(i);
+                if (Character.isValidCodePoint(code) && (code < Character.MIN_SURROGATE
+                        || code > Character.MAX_SURROGATE)) {
+                    preview.appendCodePoint(code);
+                }
+                if (i < caret) {
+                    offset = preview.length();
+                }
+            }
+        }
+        input.textComposition("", preview.toString(), offset);
+        if (previousPreedit != null) {
+            previousPreedit.invoke(handle, count, characters, blocks, sizes, focusedBlock, caret);
+        }
     }
 
     private void onCursorPos(long ignoredWindow, double xpos, double ypos) {
         pointerX = (float) xpos;
         pointerY = (float) ypos;
+        // Native mouse capture can delay the leave callback until the last button is released.
+        if (pressedButtons != 0 || outsideDuringCapture) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                IntBuffer width = stack.mallocInt(1);
+                IntBuffer height = stack.mallocInt(1);
+                GLFW.glfwGetWindowSize(window, width, height);
+                boolean outside = xpos < 0 || ypos < 0 || xpos >= width.get(0) || ypos >= height.get(0);
+                if (outside != outsideDuringCapture) {
+                    outsideDuringCapture = outside;
+                    if (outside) {
+                        input.pointerExited(pointerX, pointerY);
+                    } else {
+                        input.pointerEntered(pointerX, pointerY);
+                    }
+                }
+            }
+        }
         input.pointerMoved(pointerX, pointerY);
         if (previousCursorPos != null) {
             previousCursorPos.invoke(ignoredWindow, xpos, ypos);
@@ -198,8 +254,10 @@ public final class GlfwInput implements AutoCloseable {
         if (mouseButton != null) {
             Modifiers modifiers = modifiers(mods);
             if (action == GLFW.GLFW_PRESS) {
+                pressedButtons |= 1 << button;
                 input.pointerPressed(pointerX, pointerY, mouseButton, modifiers);
             } else if (action == GLFW.GLFW_RELEASE) {
+                pressedButtons &= ~(1 << button);
                 input.pointerReleased(pointerX, pointerY, mouseButton, modifiers);
             }
         }
@@ -238,6 +296,9 @@ public final class GlfwInput implements AutoCloseable {
     }
 
     private void onFocus(long ignoredWindow, boolean focused) {
+        if (!focused) {
+            pressedButtons = 0;
+        }
         input.focusChanged(focused);
         if (previousFocus != null) {
             previousFocus.invoke(ignoredWindow, focused);
@@ -247,6 +308,7 @@ public final class GlfwInput implements AutoCloseable {
     private void onCursorEnter(long ignoredWindow, boolean entered) {
         readPointer();
         if (entered) {
+            outsideDuringCapture = false;
             input.pointerEntered(pointerX, pointerY);
         } else {
             input.pointerExited(pointerX, pointerY);

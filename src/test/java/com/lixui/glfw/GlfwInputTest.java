@@ -8,10 +8,13 @@ import com.lixui.input.event.KeyPressed;
 import com.lixui.input.event.KeyReleased;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
+import com.lixui.input.event.PointerEntered;
+import com.lixui.input.event.PointerExited;
 import com.lixui.input.event.PointerMoved;
 import com.lixui.input.event.PointerPressed;
 import com.lixui.input.event.PointerReleased;
 import com.lixui.input.event.PointerScrolled;
+import com.lixui.input.event.TextComposition;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.glfw.GLFW;
@@ -19,14 +22,82 @@ import org.lwjgl.glfw.GLFWCharCallback;
 import org.lwjgl.glfw.GLFWCursorPosCallback;
 import org.lwjgl.glfw.GLFWKeyCallback;
 import org.lwjgl.glfw.GLFWMouseButtonCallback;
+import org.lwjgl.glfw.GLFWPreeditCallback;
 import org.lwjgl.glfw.GLFWScrollCallback;
 import org.lwjgl.glfw.GLFWWindowFocusCallback;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class GlfwInputTest {
+    @Test
+    void copiesPreeditCodepointsAndRestoresTheHostCallback() {
+        Assumptions.assumeTrue(GLFW.glfwInit(), "GLFW display unavailable.");
+        long window = 0;
+        int[] calls = {0};
+        try (GLFWPreeditCallback host = GLFWPreeditCallback.create((w, n, p, b, s, f, c) -> calls[0]++);
+                MemoryStack stack = MemoryStack.stackPush()) {
+            Assumptions.assumeTrue(GLFW.Functions.SetPreeditCallback != MemoryUtil.NULL);
+            GLFW.glfwDefaultWindowHints();
+            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
+            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
+            window = GLFW.glfwCreateWindow(64, 64, "LixUI IME", 0, 0);
+            Assumptions.assumeTrue(window != 0, "GLFW window unavailable.");
+            GLFW.glfwSetPreeditCallback(window, host);
+            InputState input = new InputState();
+            try (GlfwInput adapter = GlfwInput.install(window, input)) {
+                GLFWPreeditCallback callback = GLFW.glfwSetPreeditCallback(window, null);
+                GLFW.glfwSetPreeditCallback(window, callback);
+                callback.invoke(window, 2, MemoryUtil.memAddress(stack.ints(0x1F600, '字')), 0, 0, 0, 1);
+                callback.invoke(window, 0, 0, 0, 0, 0, 0);
+                assertEquals(new TextComposition("", "😀字", 2), input.poll());
+                assertEquals(new TextComposition("", "", 0), input.poll());
+                assertEquals(2, calls[0]);
+            }
+            assertEquals(host.address(), GLFW.glfwSetPreeditCallback(window, null).address());
+        } finally {
+            if (window != 0) {
+                GLFW.glfwDestroyWindow(window);
+            }
+            GLFW.glfwTerminate();
+        }
+    }
+
+    @Test
+    void synthesizesCrossingsDuringCaptureWhenNativeLeaveIsDelayed() {
+        Assumptions.assumeTrue(GLFW.glfwInit(), "GLFW display unavailable.");
+        long window = 0;
+        try {
+            GLFW.glfwDefaultWindowHints();
+            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
+            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
+            window = GLFW.glfwCreateWindow(64, 64, "LixUI capture", 0, 0);
+            Assumptions.assumeTrue(window != 0, "GLFW window unavailable.");
+            InputState input = new InputState();
+            try (GlfwInput adapter = GlfwInput.install(window, input)) {
+                GLFWCursorPosCallback move = GLFW.glfwSetCursorPosCallback(window, null);
+                GLFWMouseButtonCallback mouse = GLFW.glfwSetMouseButtonCallback(window, null);
+                move.invoke(window, 12, 12);
+                mouse.invoke(window, GLFW.GLFW_MOUSE_BUTTON_LEFT, GLFW.GLFW_PRESS, 0);
+                input.clear();
+                move.invoke(window, -10, 12);
+                move.invoke(window, 5, 12);
+                assertEquals(new PointerExited(-10, 12), input.poll());
+                assertEquals(new PointerMoved(-10, 12), input.poll());
+                assertEquals(new PointerEntered(5, 12), input.poll());
+                assertEquals(new PointerMoved(5, 12), input.poll());
+            }
+        } finally {
+            if (window != 0) {
+                GLFW.glfwDestroyWindow(window);
+            }
+            GLFW.glfwTerminate();
+        }
+    }
+
     @Test
     void preservesLaterHostChangesAndProtectsNestedCallbackLifetimes() {
         Assumptions.assumeTrue(GLFW.glfwInit(), "GLFW display unavailable.");

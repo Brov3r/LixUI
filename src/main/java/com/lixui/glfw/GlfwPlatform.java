@@ -1,5 +1,6 @@
 package com.lixui.glfw;
 
+import com.lixui.geometry.Rect;
 import com.lixui.platform.Cursor;
 import com.lixui.platform.CustomCursor;
 import com.lixui.platform.UiPlatform;
@@ -26,6 +27,7 @@ public final class GlfwPlatform implements UiPlatform, AutoCloseable {
     private CustomCursor custom;
     private long customHandle;
     private boolean closed;
+    private Rect inputArea;
 
     private GlfwPlatform(long window) {
         this.window = window;
@@ -95,6 +97,24 @@ public final class GlfwPlatform implements UiPlatform, AutoCloseable {
         ensureOpen();
         Objects.requireNonNull(cursor, "cursor");
         GLFW.glfwSetCursor(window, cursor == Cursor.DEFAULT ? MemoryUtil.NULL : handle(cursor));
+    }
+
+    /**
+     * Updates the native candidate window when GLFW supports preedit positioning.
+     *
+     * @param bounds caret rectangle in logical window coordinates
+     * @throws IllegalStateException if the adapter is closed
+     * @throws NullPointerException if the rectangle is null
+     */
+    @Override
+    public void setTextInputArea(Rect bounds) {
+        ensureOpen();
+        Objects.requireNonNull(bounds, "bounds");
+        if (GLFW.Functions.SetPreeditCursorRectangle != MemoryUtil.NULL && !bounds.equals(inputArea)) {
+            GLFW.glfwSetPreeditCursorRectangle(window, Math.round(bounds.x()), Math.round(bounds.y()),
+                    Math.max(1, Math.round(bounds.width())), Math.max(1, Math.round(bounds.height())));
+            inputArea = bounds;
+        }
     }
 
     /**

@@ -685,6 +685,9 @@ public class InputCode extends InputArea {
      */
     @Override
     protected boolean onKeyPressed(Key key, Modifiers modifiers, boolean repeat) {
+        if (consumeCompositionKey(key)) {
+            return true;
+        }
         if (!isEnabled()) {
             return false;
         }

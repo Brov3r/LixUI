@@ -330,6 +330,28 @@ class WidgetManagerTest {
     }
 
     @Test
+    void handlesLongPressOnTheReleaseFrameButNeverAfterLeavingTheWindow() {
+        InputState input = new InputState();
+        try (WidgetManager manager = new WidgetManager(input, new TestBackend())) {
+            List<String> log = new ArrayList<>();
+            GestureProbe root = new GestureProbe(log);
+            root.setBounds(new Rect(0, 0, 100, 100));
+            manager.add(root);
+            input.pointerPressed(10, 10, MouseButton.LEFT, Modifiers.NONE);
+            manager.update(0);
+            input.pointerReleased(10, 10, MouseButton.LEFT, Modifiers.NONE);
+            manager.update(0.51f);
+            assertTrue(log.contains("long:LEFT:10,10"));
+            log.clear();
+            input.pointerPressed(10, 10, MouseButton.LEFT, Modifiers.NONE);
+            input.pointerExited(10, 10);
+            manager.update(0);
+            manager.update(0.6f);
+            assertFalse(log.contains("long:LEFT:10,10"));
+        }
+    }
+
+    @Test
     void generatesClicksDoubleClicksDragsAndLongPresses() {
         TestBackend backend = new TestBackend();
         WidgetManager manager = new WidgetManager(new InputState(), backend);

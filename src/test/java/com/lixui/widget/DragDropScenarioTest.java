@@ -216,6 +216,25 @@ class DragDropScenarioTest {
     }
 
     @Test
+    void exitClearsDropTargetEvenWhenReleaseReportsTheLastInWindowCoordinates() {
+        try (WidgetManager manager = manager()) {
+            DragSource source = new DragSource(KIND, "value");
+            source.setBounds(SOURCE_BOUNDS);
+            DropZone zone = new DropZone(KIND);
+            zone.setBounds(new Rect(200, 10, 160, 100));
+            zone.setOnDrop((widget, kind, value) -> {
+                throw new AssertionError("Drop outside the window");
+            });
+            manager.add(source).add(zone);
+            startDrag(manager, 20, 20, 260, 50);
+            manager.handle(new PointerExited(260, 50));
+            assertFalse(zone.isDragTarget());
+            manager.handle(new PointerReleased(260, 50, MouseButton.LEFT, Modifiers.NONE));
+            assertNull(manager.context().dragSession());
+        }
+    }
+
+    @Test
     void releasingOutsideTheWindowAfterLeavingAZoneDoesNotDrop() {
         WidgetManager manager = manager();
         DragSource source = new DragSource(KIND, "value");

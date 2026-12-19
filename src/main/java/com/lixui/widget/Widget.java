@@ -7,6 +7,7 @@ import com.lixui.geometry.Transform;
 import com.lixui.input.Key;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
+import com.lixui.input.event.TextComposition;
 import com.lixui.platform.Cursor;
 import com.lixui.platform.CustomCursor;
 import com.lixui.render.RenderManager;
@@ -57,7 +58,9 @@ public abstract class Widget {
     private boolean autoSize;
     private boolean fillViewport;
     private boolean layoutCached;
+    private boolean virtualized;
     private boolean orderedChildren;
+    private boolean indexedHits;
     private boolean verticalOrder;
     private CustomCursor customCursor;
     private Rect layoutInput;
@@ -598,6 +601,20 @@ public abstract class Widget {
         invalidateLayout();
     }
 
+    /**
+     * Limits updates and drawing to child subtrees intersecting the visible area.
+     * Use for containers whose descendants stay inside each direct child's bounds. Offscreen
+     * children remain attached and keep their state, focus and capture, but their update hooks
+     * pause until visible. Layout still measures all children; use {@link #setLayoutCached(boolean)}
+     * for stable geometry. Disabled by default.
+     *
+     * @param enabled true to skip offscreen subtrees
+     */
+    public final void setVirtualized(boolean enabled) {
+        virtualized = enabled;
+        invalidateLayout();
+    }
+
     /** Requests layout for this widget and its ancestors on the next layout pass. */
     public final void invalidateLayout() {
         for (Widget widget = this; widget != null; widget = widget.parent) {
@@ -641,6 +658,12 @@ public abstract class Widget {
         }
         try {
             onLayout();
+            if (virtualized && !orderedChildren && !children.isEmpty()) {
+                indexChildBounds(true, false);
+                if (!orderedChildren) {
+                    indexChildBounds(false, false);
+                }
+            }
         } catch (RuntimeException | Error failure) {
             invalidateLayout();
             throw failure;
@@ -1069,6 +1092,10 @@ public abstract class Widget {
      * @param vertical true for top-to-bottom order, false for left-to-right order
      */
     protected final void indexChildBounds(boolean vertical) {
+        indexChildBounds(vertical, true);
+    }
+
+    private void indexChildBounds(boolean vertical, boolean forHits) {
         orderedChildren = false;
         float end = Float.NEGATIVE_INFINITY;
         for (Widget child : children) {
@@ -1079,6 +1106,7 @@ public abstract class Widget {
             end = vertical ? rect.bottom() : rect.right();
         }
         verticalOrder = vertical;
+        indexedHits = forHits;
         orderedChildren = true;
     }
 
@@ -1111,8 +1139,9 @@ public abstract class Widget {
             return null;
         }
         List<Widget> snapshot = childSnapshot();
-        int start = orderedChildren ? lastChildAt(snapshot, verticalOrder ? y : x) : snapshot.size() - 1;
-        int limit = orderedChildren ? Math.max(0, start) : 0;
+        boolean indexed = orderedChildren && indexedHits;
+        int start = indexed ? lastChildAt(snapshot, verticalOrder ? y : x) : snapshot.size() - 1;
+        int limit = indexed ? Math.max(0, start) : 0;
         for (int index = start; index >= limit; index--) {
             Widget child = snapshot.get(index);
             if (child.parent != this) {
@@ -1132,7 +1161,7 @@ public abstract class Widget {
 
     /**
      * Updates this widget and its children.
-     * Invisible widgets still receive updates, so animations and timers can continue.
+     * Invisible widgets still receive updates unless skipped by a virtualized ancestor.
      *
      * @param frame timing information for the current frame
      * @throws NullPointerException if {@code frame} is null
@@ -1142,15 +1171,66 @@ public abstract class Widget {
         UiContext owner = context;
         onUpdate(frame);
         List<Widget> snapshot = childSnapshot();
-        for (int i = 0; i < snapshot.size(); i++) {
+        Rect area = virtualized && !snapshot.isEmpty() ? visibleArea() : null;
+        int first = firstVisible(snapshot, area);
+        int end = endVisible(snapshot, area);
+        for (int i = first; i < end; i++) {
             Widget child = snapshot.get(i);
             if (context != owner) {
                 break;
             }
-            if (child.parent == this) {
+            if (child.parent == this && (area == null || child.inArea(area))) {
                 child.update(frame);
             }
         }
+    }
+
+    private Rect visibleArea() {
+        if (context == null || context.viewport().isEmpty()) {
+            return null;
+        }
+        Rect area = context.viewport();
+        Point origin = absolutePosition();
+        float x = origin.x();
+        float y = origin.y();
+        for (Widget node = this; node != null; node = node.parent) {
+            if (!node.visible) {
+                return Rect.EMPTY;
+            }
+            if (node.clipToBounds) {
+                area = area.intersect(new Rect(x, y, node.bounds.width(), node.bounds.height()));
+            }
+            x -= node.bounds.x();
+            y -= node.bounds.y();
+            if (node.parent != null) {
+                Rect clip = node.parent.childClip(node);
+                if (clip != null) {
+                    area = area.intersect(new Rect(x + clip.x(), y + clip.y(), clip.width(), clip.height()));
+                }
+            }
+        }
+        return new Rect(area.x() - origin.x(), area.y() - origin.y(), area.width(), area.height());
+    }
+
+    private int firstVisible(List<Widget> snapshot, Rect area) {
+        return area != null && orderedChildren
+                ? Math.max(0, lastChildAt(snapshot, verticalOrder ? area.y() : area.x())) : 0;
+    }
+
+    private int endVisible(List<Widget> snapshot, Rect area) {
+        if (area == null) {
+            return snapshot.size();
+        }
+        if (area.isEmpty()) {
+            return 0;
+        }
+        return orderedChildren ? lastChildAt(snapshot, verticalOrder ? area.bottom() : area.right()) + 1
+                : snapshot.size();
+    }
+
+    private boolean inArea(Rect area) {
+        return visible && bounds.x() < area.right() && bounds.right() > area.x()
+                && bounds.y() < area.bottom() && bounds.bottom() > area.y();
     }
 
     /**
@@ -1221,12 +1301,16 @@ public abstract class Widget {
         boolean masked = pushChildMask(renderer);
         try {
             List<Widget> snapshot = childSnapshot();
-            for (int i = 0; i < snapshot.size(); i++) {
+            Rect area = virtualized ? new Rect(clip.x() - absoluteX, clip.y() - absoluteY,
+                    clip.width(), clip.height()) : null;
+            int first = firstVisible(snapshot, area);
+            int end = endVisible(snapshot, area);
+            for (int i = first; i < end; i++) {
                 Widget child = snapshot.get(i);
                 if (context != owner || !visible) {
                     break;
                 }
-                if (child.parent != this) {
+                if (child.parent != this || area != null && !child.inArea(area)) {
                     continue;
                 }
                 Rect childClip = childClip(child);
@@ -1567,6 +1651,21 @@ public abstract class Widget {
      */
     protected boolean onCharTyped(int codepoint) {
         return false;
+    }
+
+    /**
+     * Receives finalized text and the current input method preview while focused.
+     *
+     * @param composition input method update, with empty strings on cancellation
+     */
+    protected void onTextComposition(TextComposition composition) {
+    }
+
+    /**
+     * Cancels pending keyboard interactions when the host window loses focus.
+     * The widget retains its logical focus.
+     */
+    protected void onWindowFocusLost() {
     }
 
     /**

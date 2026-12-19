@@ -20,6 +20,15 @@ public interface RenderBackend extends AutoCloseable {
     }
 
     /**
+     * Reports support for analytic rectangle strokes and fills with arbitrary gradient stops.
+     *
+     * @return true if the backend accepts rectangle contour commands
+     */
+    default boolean supportsRectContours() {
+        return false;
+    }
+
+    /**
      * Reports whether mesh gradients are sampled per fragment using local vertex positions.
      *
      * @return true for backends that accept transformed meshes with arbitrary gradient stops

@@ -12,6 +12,7 @@ import com.lixui.render.command.MaskEndCommand;
 import com.lixui.render.command.MaskTextureBeginCommand;
 import com.lixui.render.command.MaskTextureEndCommand;
 import com.lixui.render.command.MeshCommand;
+import com.lixui.render.command.RectContourCommand;
 import com.lixui.render.command.RoundedRectCommand;
 import com.lixui.render.command.ShapeCommand;
 import com.lixui.render.command.TextCommand;
@@ -67,6 +68,16 @@ public final class DrawList {
         Rect clip = drawClip(bounds);
         if (clip != null) {
             commands.add(new ShapeCommand(bounds, radius, ellipse, paint, clip, transform));
+        }
+    }
+
+    void contour(Rect bounds, float radius, float width, Paint paint, Transform transform) {
+        Rect clip = drawClip(bounds);
+        if (clip != null) {
+            float outset = width / 2;
+            Rect outer = width == 0 ? bounds : new Rect(bounds.x() - outset, bounds.y() - outset,
+                    bounds.width() + width, bounds.height() + width);
+            commands.add(new RectContourCommand(outer, radius + outset, width, paint, clip, transform));
         }
     }
 
