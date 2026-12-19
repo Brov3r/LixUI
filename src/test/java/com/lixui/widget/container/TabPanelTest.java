@@ -43,6 +43,26 @@ class TabPanelTest {
     private static final Viewport VIEWPORT = TestViewports.LOGICAL;
 
     @Test
+    void optionallyDefersInactiveLayoutUntilThePageIsSelected() {
+        TabPanel tabs = new TabPanel();
+        Widget first = new Widget() { };
+        Widget second = new Widget() { };
+        tabs.addTab("First", first);
+        tabs.addTab("Second", second);
+        tabs.setLayoutHiddenPages(false);
+        Rect bounds = new Rect(0, 0, 300, 200);
+        tabs.layout(bounds);
+        assertTrue(second.bounds().isEmpty());
+        assertFalse(first.bounds().isEmpty());
+        tabs.select(1);
+        tabs.layout(bounds);
+        assertEquals(first.bounds(), second.bounds());
+        tabs.setLayoutHiddenPages(true);
+        tabs.layout(new Rect(0, 0, 400, 200));
+        assertEquals(400, first.bounds().width());
+    }
+
+    @Test
     void selectsTabsAndShowsOnlyTheActivePage() {
         TestBackend backend = new TestBackend();
         try (WidgetManager manager = manager(backend)) {

@@ -65,6 +65,8 @@ public final class UiContext implements AutoCloseable {
     private float scaleX = 1;
     private float scaleY = 1;
     private Theme theme = Theme.dark();
+    private WidgetStyle controlStyle = theme.controlStyle();
+    private WidgetStyle panelStyle = theme.panelStyle();
     private Font defaultFont;
     private Cursor cursor = Cursor.DEFAULT;
     private CustomCursor customCursor;
@@ -832,6 +834,16 @@ public final class UiContext implements AutoCloseable {
 
     void setTheme(Theme theme) {
         this.theme = Objects.requireNonNull(theme, "theme");
+        controlStyle = theme.controlStyle();
+        panelStyle = theme.panelStyle();
+    }
+
+    WidgetStyle controlStyle() {
+        return controlStyle;
+    }
+
+    WidgetStyle panelStyle() {
+        return panelStyle;
     }
 
     void setDefaultFont(Font font) {

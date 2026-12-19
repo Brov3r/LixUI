@@ -17,11 +17,49 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BoxTest {
     private static final Viewport VIEWPORT = TestViewports.LOGICAL;
+
+    @Test
+    void indexedHitsRespectGapsAndFallBackAfterRepositioningOrRemoval() {
+        VBox box = new VBox();
+        box.setIndexedHitTesting(true);
+        box.setPadding(3);
+        box.setGap(2);
+        for (int i = 0; i < 1000; i++) {
+            box.add(new FixedWidget(32, 10));
+        }
+        box.layout(new Rect(0, 0, 64, 12_006));
+        assertNull(box.hitTest(5, 1));
+        assertSame(box.children().get(500), box.hitTest(5, 6003));
+        assertNull(box.hitTest(5, 6013));
+        assertSame(box.children().getLast(), box.hitTest(5, 11_999));
+        Widget last = box.children().getLast();
+        last.setPosition(3, 3);
+        assertSame(last, box.hitTest(5, 4));
+        box.remove(last);
+        assertSame(box.children().getFirst(), box.hitTest(5, 4));
+    }
+
+    @Test
+    void horizontalIndexHandlesAdjacentEdgesAndDirectChildLayout() {
+        HBox box = new HBox();
+        box.setIndexedHitTesting(true);
+        Widget first = new FixedWidget(30, 20);
+        Widget second = new FixedWidget(30, 20);
+        box.add(first).add(second);
+        box.layout(new Rect(0, 0, 100, 30));
+        assertSame(first, box.hitTest(29, 10));
+        assertSame(second, box.hitTest(30, 10));
+        assertNull(box.hitTest(60, 10));
+        second.layout(new Rect(0, 0, 20, 20));
+        assertSame(first, box.hitTest(25, 10));
+        assertSame(second, box.hitTest(5, 10));
+    }
 
     @Test
     void vboxStacksChildrenWithGapPaddingAndStretch() {

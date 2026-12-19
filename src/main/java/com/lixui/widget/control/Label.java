@@ -81,7 +81,11 @@ public class Label extends Widget {
      * @throws NullPointerException if {@code text} is null
      */
     public void setText(String text) {
+        if (Objects.equals(this.text, text)) {
+            return;
+        }
         this.text = Objects.requireNonNull(text, "text");
+        invalidateLayout();
     }
 
     /**
@@ -121,6 +125,7 @@ public class Label extends Widget {
      */
     public void setFontFamily(FontFamily fontFamily) {
         this.fontFamily = fontFamily;
+        invalidateLayout();
     }
 
     /**
@@ -141,6 +146,7 @@ public class Label extends Widget {
      */
     public void setFontStyle(FontStyle fontStyle) {
         this.fontStyle = Objects.requireNonNull(fontStyle, "fontStyle");
+        invalidateLayout();
     }
 
     /**
@@ -196,6 +202,7 @@ public class Label extends Widget {
      */
     public void setWrap(boolean wrap) {
         this.wrap = wrap;
+        invalidateLayout();
     }
 
     /**
@@ -218,6 +225,7 @@ public class Label extends Widget {
             throw new IllegalArgumentException("Maximum line count must be non-negative.");
         }
         this.maxLines = maxLines;
+        invalidateLayout();
     }
 
     /**
@@ -238,6 +246,7 @@ public class Label extends Widget {
      */
     public void setOverflow(TextOverflow overflow) {
         this.overflow = Objects.requireNonNull(overflow, "overflow");
+        invalidateLayout();
     }
 
     /**
@@ -260,6 +269,7 @@ public class Label extends Widget {
             throw new IllegalArgumentException("Line height must be finite and non-negative.");
         }
         this.lineHeight = lineHeight;
+        invalidateLayout();
     }
 
     /**

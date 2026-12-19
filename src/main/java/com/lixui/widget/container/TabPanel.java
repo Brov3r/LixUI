@@ -71,6 +71,7 @@ public class TabPanel extends Panel {
     private Tab selected;
     private boolean tabsMovable = true;
     private boolean tabsClosable;
+    private boolean layoutHiddenPages = true;
     private float tabHeight = DEFAULT_TAB_HEIGHT;
     private float tabMinWidth = DEFAULT_MIN_TAB_WIDTH;
     private float tabMaxWidth = DEFAULT_MAX_TAB_WIDTH;
@@ -668,8 +669,17 @@ public class TabPanel extends Panel {
     }
 
     /**
-     * Lays out the strip and every page below it.
+     * Controls whether inactive pages are arranged on every pass. Enabled by default.
+     * When disabled, hidden pages keep their last bounds until shown. Updates continue as usual.
+     *
+     * @param enabled true to include hidden pages in layout
      */
+    public final void setLayoutHiddenPages(boolean enabled) {
+        layoutHiddenPages = enabled;
+        invalidateLayout();
+    }
+
+    /** Lays out the strip and the pages participating in this pass. */
     @Override
     protected void onLayout() {
         strip.setBounds(new Rect(0, 0, bounds().width(), tabHeight));
@@ -677,7 +687,7 @@ public class TabPanel extends Panel {
         strip.relayout();
         Rect contentBounds = contentBounds();
         for (Tab tab : tabs) {
-            if (tab.content() != null) {
+            if (tab.content() != null && (layoutHiddenPages || tab.content().isVisible())) {
                 tab.content().layout(contentBounds);
             }
         }

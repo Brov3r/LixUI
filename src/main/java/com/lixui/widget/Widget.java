@@ -56,7 +56,11 @@ public abstract class Widget {
     private boolean focusOutlineEnabled = true;
     private boolean autoSize;
     private boolean fillViewport;
+    private boolean layoutCached;
+    private boolean orderedChildren;
+    private boolean verticalOrder;
     private CustomCursor customCursor;
+    private Rect layoutInput;
     private float grow;
     private Widget tooltip;
     private TooltipSettings tooltipSettings;
@@ -135,7 +139,10 @@ public abstract class Widget {
      * @throws NullPointerException if {@code bounds} is null
      */
     public final void setBounds(Rect bounds) {
-        this.bounds = Objects.requireNonNull(bounds, "bounds");
+        if (!this.bounds.equals(Objects.requireNonNull(bounds, "bounds"))) {
+            this.bounds = bounds;
+            invalidateLayout();
+        }
     }
 
     /**
@@ -147,6 +154,28 @@ public abstract class Widget {
      */
     public final void setPosition(float x, float y) {
         setBounds(new Rect(x, y, bounds.width(), bounds.height()));
+    }
+
+    /**
+     * Moves a child within an already arranged container without invalidating the container.
+     * Use this for scrolling when only the viewport offset changes.
+     *
+     * @param child direct child to translate
+     * @param x new horizontal offset
+     * @param y new vertical offset
+     * @throws NullPointerException if the child is null
+     * @throws IllegalArgumentException if the widget is not a direct child or an offset is non-finite
+     */
+    protected final void positionChild(Widget child, float x, float y) {
+        if (child.parent != this) {
+            throw new IllegalArgumentException("Expected a direct child.");
+        }
+        Rect previous = child.bounds;
+        if (previous.x() != x || previous.y() != y) {
+            child.bounds = new Rect(x, y, previous.width(), previous.height());
+            child.layoutInput = null;
+            orderedChildren = false;
+        }
     }
 
     /**
@@ -196,6 +225,7 @@ public abstract class Widget {
         }
         minimumWidth = width;
         minimumHeight = height;
+        invalidateLayout();
     }
 
     /**
@@ -234,6 +264,7 @@ public abstract class Widget {
         }
         maximumWidth = width;
         maximumHeight = height;
+        invalidateLayout();
     }
 
     /**
@@ -505,6 +536,7 @@ public abstract class Widget {
      */
     public final void setAutoSize(boolean autoSize) {
         this.autoSize = autoSize;
+        invalidateLayout();
     }
 
     /**
@@ -526,6 +558,7 @@ public abstract class Widget {
      */
     public final void setFillViewport(boolean fillViewport) {
         this.fillViewport = fillViewport;
+        invalidateLayout();
     }
 
     /**
@@ -550,6 +583,34 @@ public abstract class Widget {
             throw new IllegalArgumentException("Grow factor must be finite and non-negative.");
         }
         this.grow = grow;
+        invalidateLayout();
+    }
+
+    /**
+     * Enables layout reuse for a stable subtree. Disabled by default so dynamic widgets can
+     * arrange their children every frame. Call {@link #invalidateLayout()} after changing
+     * widget-specific content or external data that affects the arrangement.
+     *
+     * @param cached true to skip unchanged layout passes for this subtree
+     */
+    public final void setLayoutCached(boolean cached) {
+        layoutCached = cached;
+        invalidateLayout();
+    }
+
+    /** Requests layout for this widget and its ancestors on the next layout pass. */
+    public final void invalidateLayout() {
+        for (Widget widget = this; widget != null; widget = widget.parent) {
+            widget.layoutInput = null;
+            widget.orderedChildren = false;
+        }
+    }
+
+    private void resetInheritedLayout() {
+        layoutInput = null;
+        for (Widget child : children) {
+            child.resetInheritedLayout();
+        }
     }
 
     /**
@@ -563,13 +624,27 @@ public abstract class Widget {
      */
     public final void layout(Rect bounds) {
         Objects.requireNonNull(bounds, "bounds");
+        if (layoutCached && bounds.equals(layoutInput)) {
+            return;
+        }
+        if (parent != null) {
+            parent.orderedChildren = false;
+        }
         if (autoSize && !fillViewport) {
             Size natural = measure(LayoutConstraints.loose(bounds.width(), bounds.height()));
-            setBounds(new Rect(bounds.x(), bounds.y(), natural.width(), natural.height()));
+            this.bounds = new Rect(bounds.x(), bounds.y(), natural.width(), natural.height());
         } else {
-            setBounds(bounds);
+            this.bounds = bounds;
         }
-        onLayout();
+        if (layoutCached) {
+            layoutInput = bounds;
+        }
+        try {
+            onLayout();
+        } catch (RuntimeException | Error failure) {
+            invalidateLayout();
+            throw failure;
+        }
     }
 
     /**
@@ -625,6 +700,7 @@ public abstract class Widget {
             }
         }
         children.add(child);
+        invalidateLayout();
         childSnapshot = null;
         child.setParent(this);
         try {
@@ -664,6 +740,7 @@ public abstract class Widget {
             return false;
         }
         children.remove(index);
+        orderedChildren = false;
         childSnapshot = null;
         Throwable failure = null;
         try {
@@ -897,6 +974,7 @@ public abstract class Widget {
      */
     public final void setFont(Font font) {
         this.font = Objects.requireNonNull(font, "font");
+        resetInheritedLayout();
         notifyStateChanged();
     }
 
@@ -905,6 +983,7 @@ public abstract class Widget {
      */
     public final void clearFont() {
         font = null;
+        resetInheritedLayout();
         notifyStateChanged();
     }
 
@@ -946,7 +1025,7 @@ public abstract class Widget {
      * @return the default style, or null when the widget is not attached
      */
     protected WidgetStyle defaultStyle() {
-        return context == null ? null : context.theme().controlStyle();
+        return context == null ? null : context.controlStyle();
     }
 
     /**
@@ -957,6 +1036,7 @@ public abstract class Widget {
      */
     public final void setStyle(WidgetStyle style) {
         this.style = Objects.requireNonNull(style, "style");
+        resetInheritedLayout();
         notifyStateChanged();
     }
 
@@ -965,6 +1045,7 @@ public abstract class Widget {
      */
     public final void clearStyle() {
         style = null;
+        resetInheritedLayout();
         notifyStateChanged();
     }
 
@@ -977,7 +1058,43 @@ public abstract class Widget {
      * @return true when the widget is visible, enabled and contains the point
      */
     public final boolean contains(float x, float y) {
-        return visible && enabled && localBounds().contains(x, y);
+        return visible && enabled && x >= 0 && y >= 0 && x < bounds.width() && y < bounds.height();
+    }
+
+    /**
+     * Enables binary search for non-overlapping children in increasing coordinate order.
+     * Call after arranging children whose hit regions stay within their bounds. Changes to
+     * child bounds or membership restore the general traversal.
+     *
+     * @param vertical true for top-to-bottom order, false for left-to-right order
+     */
+    protected final void indexChildBounds(boolean vertical) {
+        orderedChildren = false;
+        float end = Float.NEGATIVE_INFINITY;
+        for (Widget child : children) {
+            Rect rect = child.bounds;
+            if ((vertical ? rect.y() : rect.x()) < end) {
+                return;
+            }
+            end = vertical ? rect.bottom() : rect.right();
+        }
+        verticalOrder = vertical;
+        orderedChildren = true;
+    }
+
+    private int lastChildAt(List<Widget> snapshot, float coordinate) {
+        int low = 0;
+        int high = snapshot.size();
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            Rect rect = snapshot.get(mid).bounds;
+            if ((verticalOrder ? rect.y() : rect.x()) <= coordinate) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        return low - 1;
     }
 
     /**
@@ -993,14 +1110,20 @@ public abstract class Widget {
         if (!contains(x, y)) {
             return null;
         }
-        for (int index = children.size() - 1; index >= 0; index--) {
-            Widget child = children.get(index);
+        List<Widget> snapshot = childSnapshot();
+        int start = orderedChildren ? lastChildAt(snapshot, verticalOrder ? y : x) : snapshot.size() - 1;
+        int limit = orderedChildren ? Math.max(0, start) : 0;
+        for (int index = start; index >= limit; index--) {
+            Widget child = snapshot.get(index);
+            if (child.parent != this) {
+                continue;
+            }
             Rect childClip = childClip(child);
             if (childClip != null && !childClip.contains(x, y)) {
                 continue;
             }
             Widget hit = child.hitTest(x - child.bounds.x(), y - child.bounds.y());
-            if (hit != null) {
+            if (hit != null && child.parent == this) {
                 return hit;
             }
         }
@@ -1018,7 +1141,9 @@ public abstract class Widget {
         Objects.requireNonNull(frame, "frame");
         UiContext owner = context;
         onUpdate(frame);
-        for (Widget child : childSnapshot()) {
+        List<Widget> snapshot = childSnapshot();
+        for (int i = 0; i < snapshot.size(); i++) {
+            Widget child = snapshot.get(i);
             if (context != owner) {
                 break;
             }
@@ -1056,6 +1181,10 @@ public abstract class Widget {
         if (!visible) {
             return;
         }
+        // Children can extend outside an unclipped container. Only leaves can be rejected here.
+        if (children.isEmpty() && !clipToBounds && !intersectsClip(clip, absoluteX, absoluteY)) {
+            return;
+        }
         Rect effectiveClip = clipToBounds
                 ? clip.intersect(new Rect(absoluteX, absoluteY, bounds.width(), bounds.height()))
                 : clip;
@@ -1083,7 +1212,7 @@ public abstract class Widget {
     private void drawLocal(RenderManager renderer, FrameInfo frame, Rect clip,
                            float absoluteX, float absoluteY) {
         UiContext owner = context;
-        if (intersectsClip(clip, absoluteX, absoluteY)) {
+        if ((!clipToBounds && children.isEmpty()) || intersectsClip(clip, absoluteX, absoluteY)) {
             onDraw(renderer, frame);
         }
         if (context != owner || !visible) {
@@ -1091,7 +1220,9 @@ public abstract class Widget {
         }
         boolean masked = pushChildMask(renderer);
         try {
-            for (Widget child : childSnapshot()) {
+            List<Widget> snapshot = childSnapshot();
+            for (int i = 0; i < snapshot.size(); i++) {
+                Widget child = snapshot.get(i);
                 if (context != owner || !visible) {
                     break;
                 }
@@ -1179,7 +1310,11 @@ public abstract class Widget {
      * children with new bounds.
      */
     protected void onLayout() {
+        UiContext owner = context;
         for (Widget child : childSnapshot()) {
+            if (context != owner) {
+                break;
+            }
             if (child.parent == this) {
                 child.layout(child.bounds());
             }
@@ -1482,6 +1617,7 @@ public abstract class Widget {
             detach();
         }
         context = newContext;
+        layoutInput = null;
         try {
             onAttached();
             for (Widget child : childSnapshot()) {
@@ -1532,6 +1668,7 @@ public abstract class Widget {
     }
 
     final void contextChanged() {
+        layoutInput = null;
         if (context == null) {
             return;
         }
@@ -1631,6 +1768,7 @@ public abstract class Widget {
     }
 
     private void notifyStateChanged() {
+        invalidateLayout();
         if (context != null) {
             context.widgetStateChanged();
         }
@@ -1649,6 +1787,7 @@ public abstract class Widget {
 
     final void setParent(Widget parent) {
         this.parent = parent;
+        resetInheritedLayout();
     }
 
     final void setHovered(boolean hovered) {

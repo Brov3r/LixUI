@@ -104,6 +104,27 @@ class WidgetTest {
     }
 
     @Test
+    void cachedLayoutRevisitsOnlyInvalidatedBranches() {
+        Widget root = new Widget() { };
+        root.setLayoutCached(true);
+        LayoutProbe left = new LayoutProbe();
+        LayoutProbe right = new LayoutProbe();
+        left.setLayoutCached(true);
+        right.setLayoutCached(true);
+        root.add(left).add(right);
+        Rect bounds = new Rect(0, 0, 200, 200);
+        root.layout(bounds);
+        root.layout(bounds);
+        left.setSize(50, 20);
+        root.layout(bounds);
+        assertEquals(2, left.layoutCount);
+        assertEquals(1, right.layoutCount);
+        right.invalidateLayout();
+        root.layout(bounds);
+        assertEquals(2, right.layoutCount);
+    }
+
+    @Test
     void measureAndLayoutUseTheSubclassContract() {
         LayoutProbe probe = new LayoutProbe();
 

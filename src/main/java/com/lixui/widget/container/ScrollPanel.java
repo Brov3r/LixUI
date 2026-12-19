@@ -122,6 +122,21 @@ public class ScrollPanel extends Panel {
     }
 
     /**
+     * Drops the scroll target if it was removed through the general widget API.
+     *
+     * @param child detached direct child
+     */
+    @Override
+    protected void onChildRemoved(Widget child) {
+        if (child == content) {
+            content = null;
+            resetScrollState();
+            remove(verticalBar);
+            remove(horizontalBar);
+        }
+    }
+
+    /**
      * Returns the horizontal scroll offset.
      *
      * @return the offset in logical UI units
@@ -188,6 +203,11 @@ public class ScrollPanel extends Panel {
                 || top < 0 || right < 0 || bottom < 0 || left < 0) {
             throw new IllegalArgumentException("Content insets must be finite and non-negative.");
         }
+        if (top == contentInsetTop && right == contentInsetRight
+                && bottom == contentInsetBottom && left == contentInsetLeft) {
+            return;
+        }
+        invalidateLayout();
         contentInsetTop = top;
         contentInsetRight = right;
         contentInsetBottom = bottom;
@@ -248,6 +268,11 @@ public class ScrollPanel extends Panel {
                 || top < 0 || right < 0 || bottom < 0 || left < 0) {
             throw new IllegalArgumentException("Scrollbar insets must be finite and non-negative.");
         }
+        if (top == scrollBarInsetTop && right == scrollBarInsetRight
+                && bottom == scrollBarInsetBottom && left == scrollBarInsetLeft) {
+            return;
+        }
+        invalidateLayout();
         scrollBarInsetTop = top;
         scrollBarInsetRight = right;
         scrollBarInsetBottom = bottom;
@@ -308,6 +333,7 @@ public class ScrollPanel extends Panel {
      */
     public void setVerticalScrollBarVisible(boolean visible) {
         this.verticalScrollBarVisible = visible;
+        invalidateLayout();
     }
 
     /**
@@ -327,6 +353,7 @@ public class ScrollPanel extends Panel {
      */
     public void setHorizontalScrollBarVisible(boolean visible) {
         this.horizontalScrollBarVisible = visible;
+        invalidateLayout();
     }
 
     /**
@@ -351,6 +378,7 @@ public class ScrollPanel extends Panel {
             throw new IllegalArgumentException("Scrollbar margin must be finite and non-negative.");
         }
         this.scrollBarMargin = scrollBarMargin;
+        invalidateLayout();
     }
 
     /**
@@ -382,6 +410,9 @@ public class ScrollPanel extends Panel {
         }
         Size size = content.size();
         content.layout(new Rect(0, 0, size.width(), size.height()));
+        if (content == null) {
+            return;
+        }
         scrollX = Math.clamp(scrollX, 0, maxScrollX());
         scrollY = Math.clamp(scrollY, 0, maxScrollY());
         targetScrollX = Math.clamp(targetScrollX, 0, maxScrollX());
@@ -564,7 +595,7 @@ public class ScrollPanel extends Panel {
 
     private void applyContentPosition() {
         if (content != null) {
-            content.setPosition(contentInsetLeft - scrollX, contentInsetTop - scrollY);
+            positionChild(content, contentInsetLeft - scrollX, contentInsetTop - scrollY);
         }
     }
 

@@ -31,6 +31,7 @@ public abstract class Box extends LayoutContainer {
     }
 
     private float gap;
+    private boolean indexedHitTesting;
     private CrossAlignment crossAlignment = CrossAlignment.STRETCH;
 
     /**
@@ -45,6 +46,18 @@ public abstract class Box extends LayoutContainer {
      * @return true for a vertical box, false for a horizontal box
      */
     protected abstract boolean vertical();
+
+    /**
+     * Enables binary search for pointer hits along the main axis after layout.
+     * Use this for long lists whose children accept hits only inside their bounds.
+     * The default is a reverse scan that supports custom hit regions.
+     *
+     * @param enabled true to search ordered child bounds
+     */
+    public final void setIndexedHitTesting(boolean enabled) {
+        indexedHitTesting = enabled;
+        invalidateLayout();
+    }
 
     /**
      * Returns the space between adjacent children.
@@ -66,6 +79,7 @@ public abstract class Box extends LayoutContainer {
             throw new IllegalArgumentException("Box gap must be finite and non-negative.");
         }
         this.gap = gap;
+        invalidateLayout();
     }
 
     /**
@@ -85,6 +99,7 @@ public abstract class Box extends LayoutContainer {
      */
     public final void setCrossAlignment(CrossAlignment crossAlignment) {
         this.crossAlignment = Objects.requireNonNull(crossAlignment, "crossAlignment");
+        invalidateLayout();
     }
 
     /**
@@ -102,11 +117,12 @@ public abstract class Box extends LayoutContainer {
         float main = 0;
         float cross = 0;
         int visible = 0;
+        LayoutConstraints childConstraints = LayoutConstraints.loose(availableWidth, availableHeight);
         for (Widget child : children()) {
             if (!child.isVisible()) {
                 continue;
             }
-            Size size = child.measure(LayoutConstraints.loose(availableWidth, availableHeight));
+            Size size = child.measure(childConstraints);
             main += vertical() ? size.height() : size.width();
             cross = Math.max(cross, vertical() ? size.width() : size.height());
             visible++;
@@ -129,15 +145,16 @@ public abstract class Box extends LayoutContainer {
         float padding = padding();
         float contentWidth = contentWidth();
         float contentHeight = contentHeight();
-        List<Widget> visible = new ArrayList<>();
-        List<Size> preferred = new ArrayList<>();
+        List<Widget> visible = new ArrayList<>(children().size());
+        List<Size> preferred = new ArrayList<>(children().size());
+        LayoutConstraints childConstraints = LayoutConstraints.loose(contentWidth, contentHeight);
         float mainSize = 0;
         float totalGrow = 0;
         for (Widget child : children()) {
             if (!child.isVisible()) {
                 continue;
             }
-            Size size = child.measure(LayoutConstraints.loose(contentWidth, contentHeight));
+            Size size = child.measure(childConstraints);
             visible.add(child);
             preferred.add(size);
             mainSize += vertical() ? size.height() : size.width();
@@ -150,6 +167,9 @@ public abstract class Box extends LayoutContainer {
         float position = padding;
         for (int index = 0; index < visible.size(); index++) {
             Widget child = visible.get(index);
+            if (child.parent() != this) {
+                continue;
+            }
             Size size = preferred.get(index);
             float share = totalGrow > 0 ? free * child.grow() / totalGrow : 0;
             if (vertical()) {
@@ -167,6 +187,9 @@ public abstract class Box extends LayoutContainer {
                 child.layout(new Rect(position, y, width, height));
                 position += width + gap;
             }
+        }
+        if (indexedHitTesting) {
+            indexChildBounds(vertical());
         }
     }
 

@@ -66,11 +66,15 @@ public record LayoutConstraints(float minWidth, float maxWidth, float minHeight,
      * Clamps a measured size into this constraint range.
      *
      * @param size measured size
-     * @return a new size within the accepted range
+     * @return the supplied size when it fits, or a clamped size
      * @throws NullPointerException if {@code size} is null
      */
     public Size constrain(Size size) {
         Objects.requireNonNull(size, "size");
+        if (size.width() >= minWidth && size.width() <= maxWidth
+                && size.height() >= minHeight && size.height() <= maxHeight) {
+            return size;
+        }
         return constrain(size.width(), size.height());
     }
 

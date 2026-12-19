@@ -35,6 +35,50 @@ class ScrollPanelTest {
     private static final Rect PANEL_BOUNDS = new Rect(0, 0, 200, 150);
 
     @Test
+    void cachedScrollingMovesContentWithoutRearrangingItAndHonorsSizeChanges() {
+        ScrollPanel panel = new ScrollPanel();
+        int[] passes = {0};
+        Widget content = new Widget() {
+            /** Counts full content layouts. */
+            @Override
+            protected void onLayout() {
+                passes[0]++;
+            }
+        };
+        content.setSize(300, 450);
+        panel.setContent(content);
+        panel.setLayoutCached(true);
+        panel.layout(PANEL_BOUNDS);
+        panel.layout(PANEL_BOUNDS);
+        int initial = passes[0];
+        panel.setScroll(50, 180);
+        panel.layout(PANEL_BOUNDS);
+        assertEquals(initial, passes[0]);
+        assertEquals(new Rect(-50, -180, 300, 450), content.bounds());
+        content.setSize(200, 200);
+        panel.layout(PANEL_BOUNDS);
+        assertEquals(initial + 1, passes[0]);
+        assertEquals(50, panel.scrollY());
+        assertEquals(0, panel.scrollX());
+    }
+
+    @Test
+    void directRemovalReleasesContentAndScrollbars() {
+        ScrollPanel panel = new ScrollPanel();
+        Widget content = new Widget() { };
+        content.setSize(300, 450);
+        panel.setContent(content);
+        panel.layout(PANEL_BOUNDS);
+        panel.setScroll(50, 100);
+        panel.remove(content);
+        panel.layout(PANEL_BOUNDS);
+        assertTrue(panel.children().isEmpty());
+        assertEquals(0, panel.scrollY());
+        assertEquals(0, panel.scrollX());
+        assertEquals(new Rect(-50, -100, 300, 450), content.bounds());
+    }
+
+    @Test
     void clipsContentDrawingAndHitTestingToInsets() {
         TestBackend backend = new TestBackend();
         WidgetManager manager = new WidgetManager(new InputState(), backend);

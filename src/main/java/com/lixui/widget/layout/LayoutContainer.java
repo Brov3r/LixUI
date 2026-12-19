@@ -39,6 +39,7 @@ public abstract class LayoutContainer extends Widget {
             throw new IllegalArgumentException("Layout padding must be finite and non-negative.");
         }
         this.padding = padding;
+        invalidateLayout();
     }
 
     /**

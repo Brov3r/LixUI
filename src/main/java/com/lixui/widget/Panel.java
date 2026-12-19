@@ -63,7 +63,7 @@ public class Panel extends Widget {
      */
     @Override
     protected WidgetStyle defaultStyle() {
-        return context() == null ? null : context().theme().panelStyle();
+        return context() == null ? null : context().panelStyle();
     }
 
     /**
