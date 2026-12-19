@@ -10,6 +10,7 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.system.MemoryStack;
 
 import java.nio.IntBuffer;
+import java.util.Arrays;
 
 /**
  * Displays the widget demo rendered with OpenGL 3.3 Core.
@@ -24,6 +25,7 @@ public final class OpenGlDemo {
     /**
      * Runs the OpenGL demo until its window is closed.
      * Accepts an optional {@code --placement=left|right} argument to occupy half of the monitor.
+     * Use {@code --stress} to add the interactive stress panels.
      *
      * @param args command-line arguments
      * @throws IllegalStateException if the demo window cannot be initialized
@@ -42,6 +44,9 @@ public final class OpenGlDemo {
                 GL11.glClearColor(0.102f, 0.102f, 0.102f, 1.0f);
                 try (OpenGlLayer backend = new OpenGlLayer();
                         DemoWidgetScene scene = new DemoWidgetScene(input, backend, platform)) {
+                    if (Arrays.asList(args).contains("--stress")) {
+                        scene.enableInteractiveStress();
+                    }
                     window.show();
                     double previousTime = GLFW.glfwGetTime();
 

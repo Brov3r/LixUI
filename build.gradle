@@ -216,6 +216,15 @@ tasks.register('demoShots', JavaExec) {
     }
 }
 
+tasks.register('demoStress', JavaExec) {
+    group = 'verification'
+    description = 'Runs the scripted widget stress scene. Options: --show --vulkan --warmup=N --frames=N.'
+    classpath = sourceSets.demo.runtimeClasspath
+    mainClass = 'com.lixui.demo.StressDemo'
+    jvmArgs demoJvmArgs
+    maxHeapSize = '2g'
+}
+
 def demoRuntimeClasspath = sourceSets.demo.runtimeClasspath
 def demoJavaExecutable = javaToolchains.launcherFor(java.toolchain).get().executablePath.asFile.absolutePath
 def demoLogDir = layout.buildDirectory.dir('demo-logs').get().asFile

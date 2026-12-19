@@ -160,6 +160,20 @@ final class DemoWidgetScene implements AutoCloseable {
     private double fpsElapsed;
     private float lastDeltaSeconds;
     private Viewport viewport;
+    private StressContent stress;
+
+    void enableInteractiveStress() {
+        enableStress(null);
+    }
+
+    void enableStress(InputState input) {
+        stress = new StressContent(input, outerTabs, toasts);
+        background.add(stress);
+    }
+
+    int drawCalls() {
+        return backend.drawCallCount();
+    }
 
     DemoWidgetScene(InputState input, RenderBackend backend, UiPlatform platform) {
         this.backend = backend;
@@ -259,6 +273,7 @@ final class DemoWidgetScene implements AutoCloseable {
         structure.addTab("Accordion", new DemoScrollPage(createAccordionPage()));
 
         outerTabs = new TabPanel();
+        outerTabs.setLayoutHiddenPages(false);
         bindIcon("puzzle-03.svg", outerTabs.iconSize(),
                 outerTabs.addTab("Basics", basics)::setIcon);
         benchmarkPage = new BenchmarkDemoPage(message -> toasts.show(message));
@@ -318,6 +333,9 @@ final class DemoWidgetScene implements AutoCloseable {
         }
         updateThemeButtonIcon();
         background.setBounds(new Rect(0, 0, viewport.logicalWidth(), viewport.logicalHeight()));
+        if (stress != null) {
+            stress.setBounds(background.bounds());
+        }
         themeButton.setBounds(new Rect(16, 16, THEME_BUTTON_SIZE, THEME_BUTTON_SIZE));
         float controlsX = 16 + THEME_BUTTON_SIZE + STATS_GAP;
         themeSelect.setBounds(new Rect(controlsX, 16, THEME_SELECT_WIDTH, THEME_BUTTON_SIZE));
@@ -329,6 +347,7 @@ final class DemoWidgetScene implements AutoCloseable {
 
     private TabPanel createGroupTabs() {
         TabPanel tabs = new TabPanel();
+        tabs.setLayoutHiddenPages(false);
         groupTabs.add(tabs);
         return tabs;
     }
@@ -2281,8 +2300,11 @@ final class DemoWidgetScene implements AutoCloseable {
      * @param deltaSeconds elapsed time in seconds
      */
     void update(float deltaSeconds) {
-        lastDeltaSeconds = deltaSeconds;
         updateFrameRate(deltaSeconds);
+        if (stress != null) {
+            deltaSeconds = stress.advance(manager, deltaSeconds);
+        }
+        lastDeltaSeconds = deltaSeconds;
         manager.update(deltaSeconds);
         statsPanel.setFps(fps);
         statsPanel.setVisibleWidgets(countVisibleWidgets());
@@ -2339,8 +2361,9 @@ final class DemoWidgetScene implements AutoCloseable {
             return 0;
         }
         int count = 1;
-        for (Widget child : widget.children()) {
-            count += countVisibleWidgets(child);
+        List<Widget> children = widget.children();
+        for (int i = 0; i < children.size(); i++) {
+            count += countVisibleWidgets(children.get(i));
         }
         return count;
     }

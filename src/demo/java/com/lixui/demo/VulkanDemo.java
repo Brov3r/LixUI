@@ -4,8 +4,10 @@ import com.lixui.glfw.GlfwPlatform;
 import com.lixui.input.InputState;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.Arrays;
+
 /**
- * Displays an empty window rendered and presented with Vulkan.
+ * Displays the widget demo rendered and presented with Vulkan.
  */
 public final class VulkanDemo {
     private VulkanDemo() {
@@ -14,6 +16,7 @@ public final class VulkanDemo {
     /**
      * Runs the Vulkan demo until its window is closed.
      * Accepts an optional {@code --placement=left|right} argument to occupy half of the monitor.
+     * Use {@code --stress} to add the interactive stress panels.
      *
      * @param args command-line arguments
      * @throws IllegalStateException if window initialization or a Vulkan operation fails
@@ -26,6 +29,9 @@ public final class VulkanDemo {
                 DemoInput inputAdapter = new DemoInput(window.handle(), input);
                 GlfwPlatform platform = GlfwPlatform.install(window.handle());
                 VulkanRenderer renderer = new VulkanRenderer(window.handle(), input, platform)) {
+            if (Arrays.asList(args).contains("--stress")) {
+                renderer.scene().enableInteractiveStress();
+            }
             window.show();
             while (!window.shouldClose()) {
                 GLFW.glfwPollEvents();

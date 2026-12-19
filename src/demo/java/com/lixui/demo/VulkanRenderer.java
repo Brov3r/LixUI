@@ -118,6 +118,10 @@ final class VulkanRenderer implements AutoCloseable {
         }
     }
 
+    DemoWidgetScene scene() {
+        return scene;
+    }
+
     boolean render() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             IntBuffer width = stack.mallocInt(1);
