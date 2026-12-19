@@ -1,11 +1,14 @@
 package com.lixui.backend.opengl;
 
-import com.lixui.widget.testsupport.TestViewports;
+import com.lixui.backend.HostTextureScenario;
 import com.lixui.geometry.Rect;
 import com.lixui.graphics.Color;
+import com.lixui.input.InputState;
 import com.lixui.render.ImageData;
 import com.lixui.render.RenderManager;
 import com.lixui.render.Texture;
+import com.lixui.widget.WidgetManager;
+import com.lixui.widget.testsupport.TestViewports;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.glfw.GLFW;
@@ -35,6 +38,49 @@ class OpenGlLayerTest {
 
     @Test
     void compositesPremultipliedUiWithoutChangingHostDepthStencilOrState() {
+        withContext(OpenGlLayerTest::verifyIsolation);
+    }
+
+    @Test
+    void samplesLiveHostTextureInBothWidgetsAndPreservesItOnClose() {
+        withContext(() -> {
+            int id = GL11.glGenTextures();
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
+                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+                ByteBuffer pixel = stack.malloc(4).put(0, (byte) 255).put(1, (byte) 0)
+                        .put(2, (byte) 0).put(3, (byte) 255);
+                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, 1, 1, 0,
+                        GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixel);
+                try (OpenGlLayer layer = new OpenGlLayer();
+                        WidgetManager ui = new WidgetManager(new InputState(), layer)) {
+                    ui.resize(TestViewports.FRAMEBUFFER);
+                    Texture texture = layer.backend().wrapTexture(id, 1, 1);
+                    HostTextureScenario.attach(ui, texture);
+                    ui.render();
+                    assertPixel(16, 16, 255, 0, 0);
+                    assertPixel(48, 16, 255, 0, 0);
+                    pixel.put(0, (byte) 0).put(1, (byte) 255);
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
+                    GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, 1, 1,
+                            GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixel);
+                    ui.render();
+                    assertPixel(16, 16, 0, 255, 0);
+                    assertPixel(48, 16, 0, 255, 0);
+                    layer.destroyTexture(texture);
+                }
+                assertTrue(GL11.glIsTexture(id));
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
+                pixel.put(1, (byte) 0);
+                GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixel);
+                assertEquals(255, Byte.toUnsignedInt(pixel.get(1)));
+            } finally {
+                GL11.glDeleteTextures(id);
+            }
+        });
+    }
+
+    private static void withContext(Runnable scenario) {
         Assumptions.assumeTrue(GLFW.glfwInit(), "GLFW display unavailable.");
         long window = 0;
         try {
@@ -49,7 +95,7 @@ class OpenGlLayerTest {
             Assumptions.assumeTrue(window != 0, "OpenGL context unavailable.");
             GLFW.glfwMakeContextCurrent(window);
             GL.createCapabilities();
-            verifyIsolation();
+            scenario.run();
         } finally {
             GL.setCapabilities(null);
             if (window != 0) {

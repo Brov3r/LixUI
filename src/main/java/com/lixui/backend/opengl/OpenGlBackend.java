@@ -13,6 +13,7 @@ import com.lixui.render.TextureFilter;
 import com.lixui.render.TextureOptions;
 import com.lixui.render.TextureWrap;
 import com.lixui.render.Viewport;
+import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
@@ -20,7 +21,10 @@ import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL32;
+import org.lwjgl.opengl.GL33;
+import org.lwjgl.opengl.GL42;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.system.MemoryStack;
 
@@ -50,7 +54,12 @@ public final class OpenGlBackend implements RenderBackend {
     private FloatBuffer vertices = MemoryUtil.memAllocFloat(INITIAL_CAPACITY);
     private GlTexture whiteTexture;
     private int program;
+    private int blurProgram;
+    private int blurViewport;
+    private int blurEdges;
     private int vertexArray;
+    private int instanceArray;
+    private final boolean baseInstance = GL.getCapabilities().OpenGL42;
     private int vertexBuffer;
     private int vertexCapacity;
     private final long[] uploadFences = new long[3];
@@ -71,6 +80,9 @@ public final class OpenGlBackend implements RenderBackend {
     public OpenGlBackend() {
         try {
             program = createProgram();
+            blurProgram = createProgram("rounded_rect.vert", "rounded_rect.frag", true);
+            blurViewport = GL20.glGetUniformLocation(blurProgram, "uViewport");
+            blurEdges = GL20.glGetUniformLocation(blurProgram, "uHardEdges");
             viewportLocation = GL20.glGetUniformLocation(program, "uViewport");
             hardEdgesLocation = GL20.glGetUniformLocation(program, "uHardEdges");
             textureLocation = GL20.glGetUniformLocation(program, "uTexture");
@@ -92,6 +104,16 @@ public final class OpenGlBackend implements RenderBackend {
      */
     @Override
     public boolean supportsAnalyticShapes() {
+        return true;
+    }
+
+    /**
+     * Reports distance field text support.
+     *
+     * @return true for the built-in shaders
+     */
+    @Override
+    public boolean supportsMsdf() {
         return true;
     }
 
@@ -261,20 +283,28 @@ public final class OpenGlBackend implements RenderBackend {
      */
     @Override
     public void draw(DrawList drawList) {
+        draw(drawList, false);
+    }
+
+    void draw(DrawList drawList, boolean clearedBackground) {
         Objects.requireNonNull(drawList, "drawList");
         if (viewport == null) {
             throw new IllegalStateException("resize must be called before draw.");
         }
 
         drawCallCount = 0;
-        int required = DrawBatch.requiredFloats(drawList.commands());
+        var commands = drawList.commands();
+        if (clearedBackground) {
+            commands = commands.subList(1, commands.size());
+        }
+        int required = DrawBatch.requiredFloats(commands);
         if (required > vertices.capacity()) {
             int capacity = Math.max(required, Math.clamp(2L * vertices.capacity(), 0, Integer.MAX_VALUE));
             FloatBuffer grown = MemoryUtil.memAllocFloat(capacity);
             MemoryUtil.memFree(vertices);
             vertices = grown;
         }
-        DrawBatch.collect(drawList.commands(), viewport, whiteTexture, this::sampledTexture, vertices, batches);
+        DrawBatch.collect(commands, viewport, whiteTexture, this::sampledTexture, vertices, batches, true);
         if (batches.isEmpty()) {
             return;
         }
@@ -330,6 +360,8 @@ public final class OpenGlBackend implements RenderBackend {
         int appliedStencilMask = 0xFF;
         MaskAction appliedAction = null;
         int boundTexture = -1;
+        boolean instanced = false;
+        boolean blur = false;
         for (DrawBatch<GlTexture> batch : batches) {
             if (!Objects.equals(batch.clip(), appliedClip)) {
                 appliedClip = batch.clip();
@@ -349,7 +381,15 @@ public final class OpenGlBackend implements RenderBackend {
                 appliedStencilRef = batch.stencilRef();
                 appliedAction = batch.action();
             }
-            if (previousStop != batch.firstStop() || !Objects.equals(previousPaint, batch.paint())) {
+            if (blur != batch.blur()) {
+                blur = batch.blur();
+                GL20.glUseProgram(blur ? blurProgram : program);
+                if (blur) {
+                    GL20.glUniform2f(blurViewport, viewport.logicalWidth(), viewport.logicalHeight());
+                    GL20.glUniform1i(blurEdges, drawList.smoothEdges() ? 0 : 1);
+                }
+            }
+            if (!blur && (previousStop != batch.firstStop() || !Objects.equals(previousPaint, batch.paint()))) {
                 applyPaint(batch.paint(), batch.firstStop());
                 previousPaint = batch.paint();
                 previousStop = batch.firstStop();
@@ -359,7 +399,19 @@ public final class OpenGlBackend implements RenderBackend {
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, textureId);
                 boundTexture = textureId;
             }
-            GL11.glDrawArrays(GL11.GL_TRIANGLES, baseVertex + batch.firstVertex(), batch.vertexCount());
+            if (instanced != batch.instanced()) {
+                instanced = batch.instanced();
+                GL30.glBindVertexArray(instanced ? instanceArray : vertexArray);
+            }
+            int first = baseVertex + batch.firstVertex();
+            if (!instanced) {
+                GL11.glDrawArrays(GL11.GL_TRIANGLES, first, batch.vertexCount());
+            } else if (baseInstance) {
+                GL42.glDrawArraysInstancedBaseInstance(GL11.GL_TRIANGLES, 0, 6, batch.vertexCount(), first);
+            } else {
+                configureAttributes((long) first * DrawBatch.FLOATS_PER_VERTEX * Float.BYTES);
+                GL31.glDrawArraysInstanced(GL11.GL_TRIANGLES, 0, 6, batch.vertexCount());
+            }
             drawCallCount++;
         }
         uploadFences[uploadSlot] = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -420,6 +472,14 @@ public final class OpenGlBackend implements RenderBackend {
             GL30.glDeleteVertexArrays(vertexArray);
             vertexArray = 0;
         }
+        if (instanceArray != 0) {
+            GL30.glDeleteVertexArrays(instanceArray);
+            instanceArray = 0;
+        }
+        if (blurProgram != 0) {
+            GL20.glDeleteProgram(blurProgram);
+            blurProgram = 0;
+        }
         if (program != 0) {
             GL20.glDeleteProgram(program);
             program = 0;
@@ -463,23 +523,31 @@ public final class OpenGlBackend implements RenderBackend {
         vertexBuffer = GL15.glGenBuffers();
         GL30.glBindVertexArray(vertexArray);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vertexBuffer);
-
-        int stride = DrawBatch.FLOATS_PER_VERTEX * Float.BYTES;
-        GL20.glEnableVertexAttribArray(0);
-        GL20.glVertexAttribPointer(0, 2, GL11.GL_FLOAT, false, stride, 0L);
-        GL20.glEnableVertexAttribArray(1);
-        GL20.glVertexAttribPointer(1, 2, GL11.GL_FLOAT, false, stride, 2L * Float.BYTES);
-        GL20.glEnableVertexAttribArray(2);
-        GL20.glVertexAttribPointer(2, 2, GL11.GL_FLOAT, false, stride, 4L * Float.BYTES);
-        GL20.glEnableVertexAttribArray(3);
-        GL20.glVertexAttribPointer(3, 1, GL11.GL_FLOAT, false, stride, 6L * Float.BYTES);
-        GL20.glEnableVertexAttribArray(4);
-        GL20.glVertexAttribPointer(4, 4, GL11.GL_FLOAT, false, stride, 7L * Float.BYTES);
-        GL20.glEnableVertexAttribArray(5);
-        GL20.glVertexAttribPointer(5, 2, GL11.GL_FLOAT, false, stride, 11L * Float.BYTES);
-
+        configureAttributes(0);
+        instanceArray = GL30.glGenVertexArrays();
+        GL30.glBindVertexArray(instanceArray);
+        configureAttributes(0);
+        for (int index = 0; index < 6; index++) {
+            GL33.glVertexAttribDivisor(index, 1);
+        }
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
         GL30.glBindVertexArray(0);
+    }
+
+    private static void configureAttributes(long offset) {
+        int stride = DrawBatch.FLOATS_PER_VERTEX * Float.BYTES;
+        GL20.glEnableVertexAttribArray(0);
+        GL20.glVertexAttribPointer(0, 2, GL11.GL_FLOAT, false, stride, offset);
+        GL20.glEnableVertexAttribArray(1);
+        GL20.glVertexAttribPointer(1, 2, GL11.GL_FLOAT, false, stride, offset + 2L * Float.BYTES);
+        GL20.glEnableVertexAttribArray(2);
+        GL20.glVertexAttribPointer(2, 2, GL11.GL_FLOAT, false, stride, offset + 4L * Float.BYTES);
+        GL20.glEnableVertexAttribArray(3);
+        GL20.glVertexAttribPointer(3, 1, GL11.GL_FLOAT, false, stride, offset + 6L * Float.BYTES);
+        GL20.glEnableVertexAttribArray(4);
+        GL20.glVertexAttribPointer(4, 4, GL11.GL_FLOAT, false, stride, offset + 7L * Float.BYTES);
+        GL20.glEnableVertexAttribArray(5);
+        GL20.glVertexAttribPointer(5, 2, GL11.GL_FLOAT, false, stride, offset + 11L * Float.BYTES);
     }
 
     private static void requireStencilBuffer() {
@@ -504,7 +572,12 @@ public final class OpenGlBackend implements RenderBackend {
     }
 
     private void applyStencil(DrawBatch<GlTexture> batch) {
-        GL11.glStencilFunc(GL11.GL_EQUAL, batch.stencilRef(), batch.stencilMask());
+        int compare = switch (batch.action()) {
+            case RESTORE -> GL11.GL_LESS;
+            case REPLACE -> GL11.GL_ALWAYS;
+            default -> GL11.GL_EQUAL;
+        };
+        GL11.glStencilFunc(compare, batch.stencilRef(), batch.stencilMask());
         switch (batch.action()) {
             case DRAW -> {
                 GL11.glStencilOp(GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_KEEP);
@@ -516,6 +589,10 @@ public final class OpenGlBackend implements RenderBackend {
             }
             case POP -> {
                 GL11.glStencilOp(GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_DECR);
+                GL11.glColorMask(false, false, false, false);
+            }
+            case RESTORE, REPLACE -> {
+                GL11.glStencilOp(GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_REPLACE);
                 GL11.glColorMask(false, false, false, false);
             }
             default -> throw new IllegalStateException("Unknown mask action.");
@@ -593,10 +670,18 @@ public final class OpenGlBackend implements RenderBackend {
     }
 
     static int createProgram(String vertexResource, String fragmentResource) {
+        return createProgram(vertexResource, fragmentResource, false);
+    }
+
+    private static int createProgram(String vertexResource, String fragmentResource, boolean blur) {
         int vertexShader = createShader(GL20.GL_VERTEX_SHADER, loadShader(vertexResource));
         int fragmentShader;
         try {
-            fragmentShader = createShader(GL20.GL_FRAGMENT_SHADER, loadShader(fragmentResource));
+            String source = loadShader(fragmentResource);
+            if (blur) {
+                source = source.replace("#version 330 core", "#version 330 core\n#define BLUR");
+            }
+            fragmentShader = createShader(GL20.GL_FRAGMENT_SHADER, source);
         } catch (RuntimeException | Error exception) {
             GL20.glDeleteShader(vertexShader);
             throw exception;

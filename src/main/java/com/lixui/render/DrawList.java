@@ -5,6 +5,7 @@ import com.lixui.geometry.Rect;
 import com.lixui.geometry.Transform;
 import com.lixui.graphics.Color;
 import com.lixui.graphics.Paint;
+import com.lixui.render.command.BlurCommand;
 import com.lixui.render.command.DrawCommand;
 import com.lixui.render.command.ImageCommand;
 import com.lixui.render.command.MaskBeginCommand;
@@ -100,6 +101,17 @@ public final class DrawList {
         return bounds.isEmpty() || clip.isEmpty() ? null : clip;
     }
 
+    void blur(Texture source, Rect bounds, float radius, float sigma, boolean background,
+              Color color, Transform pose) {
+        if (source instanceof ImageAtlas.Region) {
+            throw new IllegalArgumentException("Blur requires a standalone texture.");
+        }
+        BlurCommand command = new BlurCommand(bounds, radius, sigma, source, background, color, clip(), pose);
+        if (drawClip(bounds) != null) {
+            commands.add(command);
+        }
+    }
+
     /**
      * Returns the viewport supplied by the last reset.
      *
@@ -192,6 +204,10 @@ public final class DrawList {
         Objects.requireNonNull(bounds, "bounds");
         Objects.requireNonNull(uv, "uv");
         Objects.requireNonNull(transform, "transform");
+        if (texture instanceof ImageAtlas.Region region) {
+            texture = region.page();
+            uv = region.map(uv);
+        }
         MaskTextureBeginCommand state = new MaskTextureBeginCommand(texture, bounds, uv, clips.peek(), transform);
         masks.push(state);
         commands.add(state);
@@ -361,9 +377,17 @@ public final class DrawList {
             throw new IllegalArgumentException(
                     "Vertical repeat requires a texture created with a repeated wrap mode.");
         }
-        ImageLayout.ImageQuad quad = ImageLayout.resolve(
-                bounds, uv, texture.width(), texture.height(), style);
-        commands.add(new ImageCommand(quad.bounds(), radius, quad.uv(), texture, tint, clip, transform));
+        if (style != ImageStyle.FILL) {
+            ImageLayout.ImageQuad quad = ImageLayout.resolve(
+                    bounds, uv, texture.width(), texture.height(), style);
+            bounds = quad.bounds();
+            uv = quad.uv();
+        }
+        if (texture instanceof ImageAtlas.Region region) {
+            texture = region.page();
+            uv = region.map(uv);
+        }
+        commands.add(new ImageCommand(bounds, radius, uv, texture, tint, clip, transform));
     }
 
     /**
@@ -424,7 +448,7 @@ public final class DrawList {
         }
         for (NinePatchLayout.Patch patch : NinePatchLayout.split(
                 bounds, uv, insets, texture.width(), texture.height())) {
-            commands.add(new ImageCommand(patch.bounds(), 0, patch.uv(), texture, tint, clip, transform));
+            image(texture, patch.bounds(), 0, patch.uv(), tint, transform);
         }
     }
 
@@ -450,6 +474,18 @@ public final class DrawList {
             return;
         }
         commands.add(new TextCommand(atlas, glyphs, colors, clip, transform));
+    }
+
+    void msdfText(Texture atlas, List<TextGlyph> glyphs, List<Color> colors, Transform transform) {
+        if (!glyphs.isEmpty() && !clip().isEmpty()) {
+            commands.add(new TextCommand(atlas, glyphs, colors, clip(), transform, true));
+        }
+    }
+
+    void solidText(Texture atlas, List<TextGlyph> glyphs, Color color, Transform transform) {
+        if (!glyphs.isEmpty() && !clip().isEmpty()) {
+            commands.add(TextCommand.solid(atlas, glyphs, color, clip(), transform));
+        }
     }
 
     /**
@@ -501,6 +537,12 @@ public final class DrawList {
      */
     public List<DrawCommand> commands() {
         return commandView;
+    }
+
+    void replay(List<DrawCommand> recorded) {
+        for (int i = 0; i < recorded.size(); i++) {
+            commands.add(recorded.get(i));
+        }
     }
 
     private static Rect boundsOf(List<MeshVertex> vertices) {

@@ -64,8 +64,27 @@ public final class ShaderPaint {
         return paint instanceof Paint.RadialGradient radial ? radial.stops().size() : 0;
     }
 
+    static boolean compact(Paint paint) {
+        int count = stopCount(paint);
+        if (count < 5 || count > 6) {
+            return false;
+        }
+        var stops = paint instanceof Paint.LinearGradient linear
+                ? linear.stops() : ((Paint.RadialGradient) paint).stops();
+        if (stops.getFirst().offset() != 0 || stops.getLast().offset() != 1) {
+            return false;
+        }
+        float alpha = stops.getFirst().color().a();
+        for (int i = 1; i < count; i++) {
+            if (stops.get(i).color().a() != alpha) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
-     * Packs a gradient interval with up to four premultiplied stops.
+     * Packs a gradient interval with up to four premultiplied stops, or six with shared opacity.
      * Neighboring intervals share one stop and cover disjoint sets of fragments.
      *
      * @param paint gradient or null for a textured or solid draw
@@ -95,6 +114,21 @@ public final class ShaderPaint {
             target.put(start + 24, 2);
             stops = gradient.stops();
         } else {
+            return;
+        }
+        if (firstStop == 0 && compact(paint)) {
+            // Endpoints 0 and 1 are implicit. Six RGB triples, four interior offsets and
+            // one shared alpha fit in the same 128-byte Vulkan push constant block.
+            float alpha = stops.getFirst().color().a();
+            for (int i = 0; i < 6; i++) {
+                var stop = stops.get(Math.min(i, stops.size() - 1));
+                int offset = start + 4 + 3 * i;
+                target.put(offset, stop.color().r() * alpha).put(offset + 1, stop.color().g() * alpha)
+                        .put(offset + 2, stop.color().b() * alpha);
+            }
+            target.put(start + 22, stops.get(1).offset()).put(start + 23, stops.get(2).offset());
+            target.put(start + 24, target.get(start + 24) + 2).put(start + 25, alpha);
+            target.put(start + 26, stops.get(3).offset()).put(start + 27, stops.get(4).offset());
             return;
         }
         int count = Math.min(4, stops.size() - firstStop);

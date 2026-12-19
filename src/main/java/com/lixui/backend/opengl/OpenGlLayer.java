@@ -1,5 +1,6 @@
 package com.lixui.backend.opengl;
 
+import com.lixui.backend.CommandClassifier;
 import com.lixui.render.DrawList;
 import com.lixui.render.ImageData;
 import com.lixui.render.RenderBackend;
@@ -76,12 +77,35 @@ public final class OpenGlLayer implements RenderBackend {
     }
 
     /**
+     * Exposes the layer's renderer for wrapping host textures with
+     * {@link OpenGlBackend#wrapTexture(int, int, int)}. Draw through the layer to preserve
+     * host state and let the layer close the renderer.
+     *
+     * @return the low-level renderer owned by this layer
+     * @throws IllegalStateException if the layer is closed
+     */
+    public OpenGlBackend backend() {
+        ensureOpen();
+        return backend;
+    }
+
+    /**
      * Enables analytic shapes in the isolated renderer.
      *
      * @return true
      */
     @Override
     public boolean supportsAnalyticShapes() {
+        return true;
+    }
+
+    /**
+     * Reports distance field text support.
+     *
+     * @return true for the built-in shaders
+     */
+    @Override
+    public boolean supportsMsdf() {
         return true;
     }
 
@@ -144,9 +168,14 @@ public final class OpenGlLayer implements RenderBackend {
             ensureTarget();
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, framebuffer);
             GL11.glViewport(0, 0, width, height);
-            GL11.glClearColor(0, 0, 0, 0);
+            var background = CommandClassifier.background(drawList, viewport);
+            if (background == null) {
+                GL11.glClearColor(0, 0, 0, 0);
+            } else {
+                GL11.glClearColor(background.r(), background.g(), background.b(), 1);
+            }
             GL11.glClear(GL11.GL_COLOR_BUFFER_BIT);
-            backend.draw(drawList);
+            backend.draw(drawList, background != null);
             drawCalls = backend.drawCallCount();
 
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, framebuffer);
@@ -156,6 +185,10 @@ public final class OpenGlLayer implements RenderBackend {
 
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, state.drawFramebuffer());
             state.prepareDrawing();
+            if (background != null) {
+                // Source-over preserves opaque alpha throughout the private pass.
+                GL11.glDisable(GL11.GL_BLEND);
+            }
             // The UI shader declares a single output, so other host attachments must not be written.
             state.restrictToFirstDrawBuffer();
             GL11.glViewport(0, 0, width, height);

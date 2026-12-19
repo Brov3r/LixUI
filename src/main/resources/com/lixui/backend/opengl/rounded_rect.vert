@@ -12,12 +12,29 @@ out float vRadius;
 out vec4 vColor;
 out vec2 vUv;
 void main() {
-    vec2 ndc = vec2(aPosition.x / uViewport.x * 2.0 - 1.0,
-                    1.0 - aPosition.y / uViewport.y * 2.0);
-    gl_Position = vec4(ndc, 0.0, 1.0);
+    vec2 position = aPosition;
     vLocal = aLocal;
     vHalfSize = aHalfSize;
     vRadius = aRadius;
     vColor = aColor;
     vUv = aUv;
+    if (aRadius <= -2.0) {
+        const vec2 corners[6] = vec2[6](vec2(0,0), vec2(1,0), vec2(1,1),
+                                        vec2(0,0), vec2(1,1), vec2(0,1));
+        vec2 corner = corners[gl_VertexID];
+        if (aRadius == -2.0) {
+            position += corner * aLocal;
+            vHalfSize = aLocal * 0.5;
+            vLocal = corner * aLocal - vHalfSize;
+            vUv += corner * aHalfSize;
+            vRadius = 0.0;
+        } else {
+            vLocal = (corner * 2.0 - 1.0) * aLocal;
+            position += vLocal;
+            vRadius = -3.0 - aRadius;
+        }
+    }
+    vec2 ndc = vec2(position.x / uViewport.x * 2.0 - 1.0,
+                    1.0 - position.y / uViewport.y * 2.0);
+    gl_Position = vec4(ndc, 0.0, 1.0);
 }

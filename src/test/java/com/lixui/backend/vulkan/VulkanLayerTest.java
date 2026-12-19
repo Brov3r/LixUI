@@ -2,20 +2,26 @@ package com.lixui.backend.vulkan;
 
 import com.lixui.backend.ContourScenario;
 import com.lixui.backend.GradientScenario;
+import com.lixui.backend.HostTextureScenario;
 import com.lixui.backend.MaskScenario;
 import com.lixui.backend.MipmapScenario;
 import com.lixui.backend.opengl.OpenGlLayer;
 import com.lixui.geometry.Point;
 import com.lixui.geometry.Rect;
+import com.lixui.geometry.Transform;
 import com.lixui.graphics.Color;
 import com.lixui.graphics.GradientStop;
 import com.lixui.graphics.Paint;
+import com.lixui.input.InputState;
 import com.lixui.render.ImageData;
 import com.lixui.render.Antialiasing;
 import com.lixui.render.RenderManager;
 import com.lixui.render.Texture;
 import com.lixui.render.TextureFilter;
 import com.lixui.render.Viewport;
+import com.lixui.text.Font;
+import com.lixui.text.SystemFonts;
+import com.lixui.widget.WidgetManager;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.PointerBuffer;
@@ -30,6 +36,7 @@ import org.lwjgl.vulkan.VkAttachmentDescription;
 import org.lwjgl.vulkan.VkAttachmentReference;
 import org.lwjgl.vulkan.VkBufferCreateInfo;
 import org.lwjgl.vulkan.VkBufferImageCopy;
+import org.lwjgl.vulkan.VkClearColorValue;
 import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
@@ -41,6 +48,7 @@ import org.lwjgl.vulkan.VkDeviceQueueCreateInfo;
 import org.lwjgl.vulkan.VkFormatProperties;
 import org.lwjgl.vulkan.VkFramebufferCreateInfo;
 import org.lwjgl.vulkan.VkImageCreateInfo;
+import org.lwjgl.vulkan.VkImageMemoryBarrier;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.lwjgl.vulkan.VkInstance;
 import org.lwjgl.vulkan.VkInstanceCreateInfo;
@@ -71,6 +79,44 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class VulkanLayerTest {
     private static final int SIZE = 64;
     private static final int PIXELS = SIZE * SIZE;
+
+    @Test
+    void reusesHostImageViewAfterClosingTheWidgetsAndTheirLayer() {
+        try (Host host = new Host()) {
+            Image image = host.createImage(VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                    VK10.VK_IMAGE_USAGE_SAMPLED_BIT | VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    VK10.VK_IMAGE_ASPECT_COLOR_BIT);
+            try {
+                for (int pass = 0; pass < 2; pass++) {
+                    try (VulkanLayer layer = new VulkanLayer(host.physical, host.device, host.queue, host.family,
+                            host.loadPass, VK10.VK_SAMPLE_COUNT_1_BIT);
+                            WidgetManager ui = new WidgetManager(new InputState(), layer)) {
+                        ui.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
+                        Texture texture = layer.backend().wrapTexture(image.view(), SIZE, SIZE);
+                        HostTextureScenario.attach(ui, texture);
+                        host.begin();
+                        if (pass == 0) {
+                            host.prepareRedTexture(image);
+                        }
+                        layer.beginFrame(host.command);
+                        ui.render();
+                        layer.endFrame();
+                        host.beginPass(host.clearPass);
+                        layer.composite(host.command);
+                        VK10.vkCmdEndRenderPass(host.command);
+                        host.readBack();
+                        host.assertPixel(16, 16, 255, 0, 0);
+                        host.assertPixel(48, 16, 255, 0, 0);
+                        if (pass == 0) {
+                            layer.destroyTexture(texture);
+                        }
+                    }
+                }
+            } finally {
+                host.destroyImage(image);
+            }
+        }
+    }
 
     @Test
     void rejectsTexturesFromAnotherBackendAndKeepsRepeatedDestroyHarmless() {
@@ -239,13 +285,243 @@ class VulkanLayerTest {
 
     @Test
     void matchesOpenGlContourCoverageAcrossTheWholeFramebuffer() {
-        ByteBuffer pixels = readOpenGlContours();
+        compareFramebuffers(ContourScenario::draw);
+    }
+
+    @Test
+    void nestedRestoreKeepsTheParentAndItsUncoveredPixels() {
+        ByteBuffer pixels = compareFramebuffers(renderer -> {
+            Rect screen = new Rect(0, 0, SIZE, SIZE);
+            renderer.rect(screen, Color.BLACK);
+            renderer.pushMaskRect(new Rect(8, 0, 48, SIZE));
+            renderer.pushMaskRect(new Rect(0, 0, 48, SIZE));
+            renderer.pushMaskRect(new Rect(16, 0, 16, SIZE));
+            renderer.rect(screen, Color.WHITE);
+            renderer.popMask();
+            renderer.popMask();
+            renderer.rect(new Rect(0, 32, SIZE, 32), Color.WHITE);
+            renderer.popMask();
+        });
+        for (int x = 0; x < SIZE; x++) {
+            assertEquals(x >= 8 && x < 56 ? -1 : 0, pixels.get((16 * SIZE + x) * 4));
+            assertEquals(x >= 16 && x < 32 ? -1 : 0, pixels.get((48 * SIZE + x) * 4));
+        }
+    }
+
+    @Test
+    void rotatingCircularStrokeKeepsItsPivotAndPaint() {
+        // Compare geometry at pixel centers: the two APIs can mirror the 4x MSAA sample pattern.
+        ByteBuffer pixels = compareFramebuffers(1, renderer -> {
+            renderer.rect(new Rect(0, 0, SIZE, SIZE), Color.BLACK);
+            Point center = new Point(32, 32);
+            float quarter = (float) Math.PI / 2;
+            renderer.strokeArc(center, 20, 20, 0, quarter, 6, Paint.solid(Color.WHITE));
+            renderer.strokeArc(center, 20, 20, 2 * quarter, quarter, 6, Paint.solid(Color.WHITE));
+        });
+        for (int i = 0; i < PIXELS; i++) {
+            assertEquals(pixels.get(i * 4), pixels.get((PIXELS - 1 - i) * 4));
+        }
+        assertEquals(-1, pixels.get(((SIZE - 1 - 46) * SIZE + 46) * 4));
+    }
+
+    @Test
+    void blurUsesPremultipliedSamplesAndViewportCoordinatesAndShadowFallsOff() {
+        byte[] source = new byte[PIXELS * 4];
+        for (int i = 0; i < PIXELS; i++) {
+            boolean opaque = i % SIZE >= 24;
+            source[i * 4 + (opaque ? 0 : 1)] = -1;
+            source[i * 4 + 3] = (byte) (opaque ? 255 : 0);
+        }
+        ByteBuffer pixels = compareFramebuffers(renderer -> {
+            Texture scene = renderer.createTexture(new ImageData(SIZE, SIZE, source));
+            renderer.rect(new Rect(0, 0, SIZE, SIZE), Color.BLACK);
+            renderer.pushClip(new Rect(0, 0, SIZE, 16));
+            renderer.gaussianBlur(scene, new Rect(0, 0, SIZE, SIZE), 1);
+            renderer.popClip();
+            renderer.withTransform(Transform.translation(18, 19),
+                    () -> renderer.backgroundBlur(scene, new Rect(0, 0, 39, 12), 4, 1));
+            renderer.softShadow(new Rect(24, 42, 16, 16), 3, 2, Color.WHITE);
+            renderer.rect(new Rect(30, 48, 4, 4), Color.BLACK);
+        });
+        for (int y : new int[]{8, 24}) {
+            int offset = ((SIZE - 1 - y) * SIZE + 23) * 4;
+            assertEquals(77, Byte.toUnsignedInt(pixels.get(offset)), 2);
+            assertEquals(0, pixels.get(offset + 1));
+            assertEquals(178, Byte.toUnsignedInt(pixels.get(offset + 4)), 2);
+        }
+        int row = (SIZE - 1 - 50) * SIZE;
+        assertEquals(0, pixels.get((row + 16) * 4));
+        assertEquals(102, Byte.toUnsignedInt(pixels.get((row + 23) * 4)), 2);
+        assertEquals(255, Byte.toUnsignedInt(pixels.get((row + 29) * 4)), 2);
+        assertEquals(0, pixels.get((row + 32) * 4));
+    }
+
+    @Test
+    void largeStrokeLeavesCenterTransparentAndCoversCornerJoins() {
+        ByteBuffer pixels = compareFramebuffers(renderer -> {
+            renderer.rect(new Rect(0, 0, SIZE, SIZE), Color.BLACK);
+            renderer.strokeRoundedRect(new Rect(6, 6, 160, 140), 9, 4, Paint.solid(Color.WHITE));
+        });
+        for (int i = 16; i < SIZE; i++) {
+            assertEquals(255, Byte.toUnsignedInt(pixels.get(((SIZE - i - 1) * SIZE + 6) * 4)));
+            assertEquals(255, Byte.toUnsignedInt(pixels.get(((SIZE - 7) * SIZE + i) * 4)));
+        }
+        assertEquals(0, pixels.get((32 * SIZE + 32) * 4));
+    }
+
+    @Test
+    void instancedShapesAndTextMatchSeparateDraws() {
+        var data = SystemFonts.findDefault().orElseThrow();
+        ByteBuffer pixels = compareFramebuffers(renderer -> {
+            renderer.rect(new Rect(0, 0, SIZE, SIZE), Color.BLACK);
+            Font font = renderer.createFont(data, 10, new int[]{'A'});
+            for (int i = 0; i < 4; i++) {
+                renderer.roundedRect(new Rect(2, 2 + i * 10, 26, 8), i, Color.WHITE);
+            }
+            renderer.text(font, "AAAA", 1, 45, Color.WHITE);
+            for (int i = 0; i < 4; i++) {
+                renderer.pushClip(new Rect(32, i * 10, 32, 12));
+                renderer.roundedRect(new Rect(34, 2 + i * 10, 26, 8), i, Color.WHITE);
+                renderer.popClip();
+            }
+            for (int i = 0; i < 4; i++) {
+                renderer.pushClip(new Rect(32, 40 + i, 32, 20));
+                renderer.text(font, "A", 33 + i * (font.advance('A') + font.kerning('A', 'A')), 45, Color.WHITE);
+                renderer.popClip();
+            }
+        });
+        for (int y = 0; y < SIZE; y++) {
+            for (int x = 0; x < SIZE / 2; x++) {
+                int offset = (y * SIZE + x) * 4;
+                assertEquals(pixels.get(offset + SIZE * 2), pixels.get(offset), "Pixel " + x + "," + y);
+            }
+        }
+    }
+
+    @Test
+    void sixStopGradientMatchesCpuAcrossHardTransitionsAndSharedOpacity() {
+        Paint paint = Paint.linear(new Point(0, 0), new Point(SIZE, 0),
+                new GradientStop(0, Color.hex("#1790B3")), new GradientStop(0.23f, Color.hex("#E0A080")),
+                new GradientStop(0.5f, Color.WHITE), new GradientStop(0.5f, Color.BLACK),
+                new GradientStop(0.84f, Color.hex("#274F53")), new GradientStop(1, Color.hex("#782481")));
+        Rect bounds = new Rect(0, 0, SIZE, SIZE);
+        var image = compareFramebuffers(renderer -> {
+            renderer.rect(bounds, Color.BLACK);
+            renderer.withOpacity(0.6f, () -> renderer.fillRect(bounds, paint));
+        });
+        for (int x = 0; x < SIZE; x++) {
+            Color expected = paint.colorAt(new Point(x + 0.5f, 32));
+            int offset = (32 * SIZE + x) * 4;
+            assertEquals(expected.r() * 153, Byte.toUnsignedInt(image.get(offset)), 2);
+            assertEquals(expected.g() * 153, Byte.toUnsignedInt(image.get(offset + 1)), 2);
+            assertEquals(expected.b() * 153, Byte.toUnsignedInt(image.get(offset + 2)), 2);
+        }
+    }
+
+    @Test
+    void overlappingSiblingMasksResetAfterStencilExhaustionAndBeforeUnmaskedDraws() {
+        var image = compareFramebuffers(renderer -> {
+            renderer.rect(new Rect(0, 0, SIZE, SIZE), Color.BLACK);
+            for (int i = 0; i < 130; i++) {
+                renderer.pushMaskRect(new Rect(i % 2 == 0 ? 0 : 20, 0, 40, SIZE));
+                renderer.pushMaskRect(new Rect(0, 10, SIZE, 44));
+                renderer.rect(new Rect(0, 0, SIZE, SIZE), Color.hex(i % 2 == 0 ? "#FF0000" : "#00FF00"));
+                renderer.popMask();
+                renderer.popMask();
+            }
+            renderer.rect(new Rect(30, 0, 4, SIZE), Color.WHITE);
+        });
+        int row = SIZE * 32 * 4;
+        assertEquals(255, Byte.toUnsignedInt(image.get(row + 10 * 4)));
+        assertEquals(0, Byte.toUnsignedInt(image.get(row + 10 * 4 + 1)));
+        assertEquals(255, Byte.toUnsignedInt(image.get(row + 24 * 4 + 1)));
+        assertEquals(255, Byte.toUnsignedInt(image.get(row + 32 * 4 + 2)));
+        assertEquals(0, Byte.toUnsignedInt(image.get(24 * 4 + 1)));
+    }
+
+    @Test
+    void opaqueBackgroundAloneStillCompositesAfterFoldingIntoClear() {
+        var image = compareFramebuffers(renderer ->
+                renderer.rect(new Rect(0, 0, SIZE, SIZE), Color.hex("#34A074")));
+        assertEquals(0x34, Byte.toUnsignedInt(image.get(0)));
+        assertEquals(0xA0, Byte.toUnsignedInt(image.get(1)));
+        assertEquals(0x74, Byte.toUnsignedInt(image.get(2)));
+    }
+
+    @Test
+    void distanceFieldMatchesBothBackendsAndTheOriginalOutline() {
+        var data = SystemFonts.findDefault().orElseThrow();
+        ByteBuffer pixels = compareFramebuffers(renderer -> {
+            renderer.setScaleAwareRasterization(true);
+            renderer.rect(new Rect(0, 0, SIZE, SIZE), Color.BLACK);
+            Font small = renderer.createFont(data, 12, new int[]{'F'});
+            Font large = renderer.createFont(data, 48, new int[]{'F'});
+            renderer.withTransform(Transform.scaling(4, 4), () -> renderer.text(small, "F", 1, 1, Color.WHITE));
+            renderer.text(large, "F", 36, 4, Color.WHITE);
+        });
+        int ink = 0;
+        int error = 0;
+        for (int y = 0; y < SIZE; y++) {
+            for (int x = 0; x < SIZE / 2; x++) {
+                int offset = (y * SIZE + x) * 4;
+                int field = Byte.toUnsignedInt(pixels.get(offset));
+                int bitmap = Byte.toUnsignedInt(pixels.get(offset + SIZE * 2));
+                ink += bitmap;
+                error += Math.abs(field - bitmap);
+            }
+        }
+        assertTrue(ink > 10000 && error < ink / 8, "Absolute coverage error: " + error + " / " + ink);
+    }
+
+    @Test
+    void scaledGlyphAndSvgMatchNativeSizeAndBothBackends() {
+        var data = SystemFonts.findDefault().orElseThrow();
+        ByteBuffer pixels = compareFramebuffers(renderer -> {
+            renderer.setScaleAwareRasterization(true);
+            renderer.rect(new Rect(0, 0, SIZE, SIZE), Color.BLACK);
+            Font small = renderer.createFont(data, 12, new int[]{'A'});
+            Font large = renderer.createFont(data, 24, new int[]{'A'});
+            String path = "/assets/icons/arrow-right-04.svg";
+            ImageData icon = ImageData.fromResource(path, 12, 12);
+            ImageData reference = ImageData.fromResource(path, 24, 24);
+            icon.whiten();
+            reference.whiten();
+            Texture smallIcon = renderer.createTexture(icon);
+            Texture largeIcon = renderer.createTexture(reference);
+            renderer.withTransform(Transform.scaling(2, 2), () -> {
+                renderer.text(small, "A", 2, 1, Color.WHITE);
+                renderer.image(smallIcon, new Rect(2, 17, 12, 12));
+            });
+            renderer.text(large, "A", 36, 2, Color.WHITE);
+            renderer.image(largeIcon, new Rect(36, 34, 24, 24));
+        });
+        int[] visible = new int[2];
+        for (int y = 0; y < SIZE; y++) {
+            for (int x = 0; x < SIZE / 2; x++) {
+                int offset = (y * SIZE + x) * 4;
+                int scaled = Byte.toUnsignedInt(pixels.get(offset));
+                int nativeSize = Byte.toUnsignedInt(pixels.get(offset + SIZE * 2));
+                assertTrue(Math.abs(scaled - nativeSize) <= 2, "Native size mismatch at " + x + "," + y);
+                if (scaled > 64) {
+                    visible[y / 32]++;
+                }
+            }
+        }
+        assertTrue(visible[0] > 10 && visible[1] > 10);
+    }
+
+    private static ByteBuffer compareFramebuffers(Consumer<RenderManager> scene) {
+        return compareFramebuffers(4, scene);
+    }
+
+    private static ByteBuffer compareFramebuffers(int samples, Consumer<RenderManager> scene) {
+        ByteBuffer pixels = readOpenGl(samples, scene);
         try (Host host = new Host();
                 VulkanLayer layer = new VulkanLayer(host.physical, host.device, host.queue, host.family,
-                        host.loadPass, 1, 4)) {
+                        host.loadPass, 1, samples)) {
             RenderManager renderer = new RenderManager(layer);
             renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
-            drawMasks(host, layer, renderer, ContourScenario::draw);
+            drawMasks(host, layer, renderer, scene);
             int maxError = 0;
             StringBuilder differences = new StringBuilder();
             for (int y = 0; y < SIZE; y++) {
@@ -260,10 +536,11 @@ class VulkanLayerTest {
                 }
             }
             assertTrue(maxError <= 2, "Maximum channel difference: " + maxError + differences);
+            return pixels;
         }
     }
 
-    private static ByteBuffer readOpenGlContours() {
+    private static ByteBuffer readOpenGl(int samples, Consumer<RenderManager> scene) {
         Assumptions.assumeTrue(GLFW.glfwInit());
         long window = 0;
         try {
@@ -276,13 +553,13 @@ class VulkanLayerTest {
             Assumptions.assumeTrue(window != 0);
             GLFW.glfwMakeContextCurrent(window);
             GL.createCapabilities();
-            try (OpenGlLayer layer = new OpenGlLayer(4)) {
+            try (OpenGlLayer layer = new OpenGlLayer(samples)) {
                 RenderManager renderer = new RenderManager(layer);
                 renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
                 GL11.glClearColor(0, 0, 1, 1);
                 GL11.glClear(GL11.GL_COLOR_BUFFER_BIT);
                 renderer.begin();
-                ContourScenario.draw(renderer);
+                scene.accept(renderer);
                 renderer.end();
                 ByteBuffer pixels = ByteBuffer.allocateDirect(PIXELS * 4);
                 GL11.glReadPixels(0, 0, SIZE, SIZE, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
@@ -554,6 +831,28 @@ class VulkanLayerTest {
             check(VK10.vkResetCommandBuffer(command, 0));
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 check(VK10.vkBeginCommandBuffer(command, VkCommandBufferBeginInfo.calloc(stack).sType$Default()));
+            }
+        }
+
+        private void prepareRedTexture(Image image) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack).sType$Default()
+                        .image(image.image()).srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                        .dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                        .oldLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                        .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT);
+                var range = barrier.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                        .levelCount(1).layerCount(1);
+                VK10.vkCmdPipelineBarrier(command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+                VkClearColorValue red = VkClearColorValue.calloc(stack).float32(0, 1).float32(3, 1);
+                VK10.vkCmdClearColorImage(command, image.image(), VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        red, range);
+                barrier.oldLayout(VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                        .newLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                        .srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT);
+                VK10.vkCmdPipelineBarrier(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, null, barrier);
             }
         }
 

@@ -1,5 +1,6 @@
 package com.lixui.backend.vulkan;
 
+import com.lixui.backend.CommandClassifier;
 import com.lixui.render.DrawList;
 import com.lixui.render.ImageData;
 import com.lixui.render.RenderBackend;
@@ -10,6 +11,8 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkAttachmentDescription;
 import org.lwjgl.vulkan.VkAttachmentReference;
+import org.lwjgl.vulkan.VkClearAttachment;
+import org.lwjgl.vulkan.VkClearRect;
 import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
@@ -46,6 +49,7 @@ public final class VulkanLayer implements RenderBackend {
     private VulkanBackend backend;
     private long renderPass;
     private long compositePipeline;
+    private long opaquePipeline;
     private long framebuffer;
     private Attachment color;
     private Attachment multisample;
@@ -58,6 +62,7 @@ public final class VulkanLayer implements RenderBackend {
     private Viewport viewport;
     private VkCommandBuffer recording;
     private boolean drawn;
+    private boolean clearedBackground;
     private boolean ready;
     private boolean closed;
     private int drawCalls;
@@ -113,7 +118,8 @@ public final class VulkanLayer implements RenderBackend {
             chooseAttachments(uiSamples);
             renderPass = createRenderPass();
             backend = new VulkanBackend(physicalDevice, device, queue, queueFamily, renderPass, samples);
-            compositePipeline = backend.createCompositePipeline(hostRenderPass, hostSamples);
+            compositePipeline = backend.createCompositePipeline(hostRenderPass, hostSamples, true);
+            opaquePipeline = backend.createCompositePipeline(hostRenderPass, hostSamples, false);
         } catch (RuntimeException | Error exception) {
             close();
             throw exception;
@@ -148,6 +154,16 @@ public final class VulkanLayer implements RenderBackend {
      */
     @Override
     public boolean supportsAnalyticShapes() {
+        return true;
+    }
+
+    /**
+     * Reports distance field text support.
+     *
+     * @return true for the built-in shaders
+     */
+    @Override
+    public boolean supportsMsdf() {
         return true;
     }
 
@@ -206,6 +222,7 @@ public final class VulkanLayer implements RenderBackend {
         ensureTarget();
         ready = false;
         drawn = false;
+        clearedBackground = false;
         drawCalls = 0;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkClearValue.Buffer clear = VkClearValue.calloc(2, stack);
@@ -235,7 +252,19 @@ public final class VulkanLayer implements RenderBackend {
             throw new IllegalStateException("Each UI pass accepts exactly one draw list.");
         }
         drawn = true;
-        backend.draw(drawList);
+        var background = CommandClassifier.background(drawList, viewport);
+        if (background != null) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                var attachment = VkClearAttachment.calloc(1, stack);
+                attachment.get(0).aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).clearValue().color()
+                        .float32(0, background.r()).float32(1, background.g()).float32(2, background.b()).float32(3, 1);
+                var region = VkClearRect.calloc(1, stack);
+                region.get(0).layerCount(1).rect().extent().set(width, height);
+                VK10.vkCmdClearAttachments(recording, attachment, region);
+            }
+            clearedBackground = true;
+        }
+        backend.draw(drawList, clearedBackground);
         drawCalls = backend.drawCallCount();
     }
 
@@ -270,8 +299,8 @@ public final class VulkanLayer implements RenderBackend {
         if (!ready) {
             throw new IllegalStateException("A completed UI frame is required before composition.");
         }
-        if (drawCalls > 0) {
-            backend.composite(command, compositePipeline, sampledColor, viewport);
+        if (drawCalls > 0 || clearedBackground) {
+            backend.composite(command, clearedBackground ? opaquePipeline : compositePipeline, sampledColor, viewport);
             drawCalls++;
         }
     }
@@ -343,6 +372,9 @@ public final class VulkanLayer implements RenderBackend {
         destroyTarget();
         if (compositePipeline != VK10.VK_NULL_HANDLE) {
             VK10.vkDestroyPipeline(device, compositePipeline, null);
+        }
+        if (opaquePipeline != VK10.VK_NULL_HANDLE) {
+            VK10.vkDestroyPipeline(device, opaquePipeline, null);
         }
         if (backend != null) {
             backend.close();

@@ -126,7 +126,6 @@ public class DonutChart extends Widget {
     private static final float START_ANGLE = (float) (-Math.PI / 2);
     private static final double SEGMENT_GAP_FRACTION = SEGMENT_GAP / TAU;
     private static final float ANIMATION_SNAP = 0.001f;
-    private static final int ARC_STEPS = 96;
 
     private final List<Segment> segments = new ArrayList<>();
     private final TextTooltip segmentTooltip = new TextTooltip();
@@ -622,17 +621,7 @@ public class DonutChart extends Widget {
         if (sweep * meanRadius < 0.5f) {
             return;
         }
-        int steps = Math.max(2, (int) Math.ceil(sweep / FULL_TURN * ARC_STEPS));
-        List<Point> points = new ArrayList<>((steps + 1) * 2);
-        for (int step = 0; step <= steps; step++) {
-            float angle = startAngle + sweep * step / steps;
-            points.add(pointAt(center, outer, angle));
-        }
-        for (int step = steps; step >= 0; step--) {
-            float angle = startAngle + sweep * step / steps;
-            points.add(pointAt(center, inner, angle));
-        }
-        renderer.fillPolygon(points, paint);
+        renderer.fillRingSector(center, inner, outer, startAngle, sweep, paint);
     }
 
     private void drawCenterLabel(RenderManager renderer, Geometry geometry, Theme theme,
@@ -806,11 +795,6 @@ public class DonutChart extends Widget {
     private void clearAnimation() {
         animation = null;
         animationOwner = null;
-    }
-
-    private static Point pointAt(Point center, float radius, float angle) {
-        return new Point(center.x() + (float) Math.cos(angle) * radius,
-                center.y() + (float) Math.sin(angle) * radius);
     }
 
     private static double normalizedFraction(double angle) {

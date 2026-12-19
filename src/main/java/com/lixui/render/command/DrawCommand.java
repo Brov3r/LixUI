@@ -8,7 +8,8 @@ import com.lixui.graphics.Color;
  * Bounds, clipping and the optional corner radius are expressed in logical UI units.
  */
 public sealed interface DrawCommand permits RoundedRectCommand, ShapeCommand, ImageCommand, TextCommand, MeshCommand,
-        MaskBeginCommand, MaskEndCommand, MaskTextureBeginCommand, MaskTextureEndCommand, RectContourCommand {
+        MaskBeginCommand, MaskEndCommand, MaskTextureBeginCommand, MaskTextureEndCommand, RectContourCommand,
+        BlurCommand {
     /**
      * Returns the rectangle occupied by the primitive.
      * Transformed primitives report their local bounds, before the transform is applied.

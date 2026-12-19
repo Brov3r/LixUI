@@ -47,6 +47,24 @@ class RenderManagerTest {
     private static final Color RED = Color.rgb(255, 0, 0);
 
     @Test
+    void repeatedPolylinePreservesThePreviousGeometryWhenInputChanges() {
+        TestBackend backend = new TestBackend();
+        RenderManager renderer = new RenderManager(backend);
+        renderer.resize(VIEWPORT);
+        Point[] points = {new Point(10, 10), new Point(20, 10)};
+        renderer.begin();
+        renderer.strokePolyline(List.of(points), 2, Paint.solid(RED));
+        renderer.strokePolyline(List.of(points), 2, Paint.solid(RED));
+        points[1] = new Point(50, 10);
+        renderer.strokePolyline(List.of(points), 2, Paint.solid(RED));
+        renderer.end();
+        var commands = backend.lastDrawList().commands();
+        var first = (MeshCommand) commands.getFirst();
+        assertSame(first.vertices().getFirst(), ((MeshCommand) commands.get(1)).vertices().getFirst());
+        assertEquals(30, commands.getLast().bounds().width() - first.bounds().width(), 0.01f);
+    }
+
+    @Test
     void withOpacityMultipliesColorsAndRestoresTheScope() {
         TestBackend backend = new TestBackend();
         RenderManager manager = new RenderManager(backend);
@@ -642,6 +660,95 @@ class RenderManagerTest {
     }
 
     @Test
+    void reusesTextForWholePixelScrollingAndResnapsAfterFractionalMotion() {
+        TestBackend backend = new TestBackend();
+        RenderManager renderer = new RenderManager(backend);
+        renderer.resize(VIEWPORT);
+        Font font = renderer.createFont(SystemFonts.findDefault().orElseThrow(), 16, new int[]{'A'});
+        renderer.begin();
+        for (float dy : new float[]{0, 0.5f, 0.75f}) {
+            renderer.withTransform(Transform.translation(0, dy), () -> renderer.text(font, "AAA", 1, 1, RED));
+        }
+        renderer.end();
+        var commands = backend.lastDrawList().commands();
+        var first = ((TextCommand) commands.getFirst()).glyphs();
+        var second = ((TextCommand) commands.get(1)).glyphs();
+        var third = ((TextCommand) commands.getLast()).glyphs();
+        assertSame(first, second);
+        assertEquals(0.25f, Math.abs(third.getFirst().bounds().y() - first.getFirst().bounds().y()), 0.001f);
+    }
+
+    @Test
+    void rotatingPlaneKeepsSvgAndGlyphsInLocalSpaceAtConstantDensity() {
+        TestBackend backend = new TestBackend();
+        RenderManager renderer = new RenderManager(backend);
+        renderer.setScaleAwareRasterization(true);
+        renderer.resize(TestViewports.LOGICAL);
+        Texture texture = renderer.createTexture(ImageData.fromResource("/assets/icons/ui.svg", 48, 48));
+        Font font = renderer.createFont(SystemFonts.findDefault().orElseThrow(), 16, new int[]{'A'});
+        Rect slot = new Rect(-82.3f, -24.2f, 48, 48);
+        renderer.begin();
+        for (Transform pose : List.of(Transform.rotationXYZ(0.7f, 0.9f, -0.5f),
+                Transform.rotationXYZ(0, 1.5f, 0), Transform.rotationXYZ(1.2f, 0, 0),
+                Transform.rotationXYZ(0.2f, 2.4f, 0.3f))) {
+            renderer.withTransform(pose, () -> {
+                renderer.image(texture, slot);
+                renderer.text(font, "AAA", 1.2f, 3.4f, RED);
+            });
+        }
+        renderer.end();
+        var commands = backend.lastDrawList().commands();
+        assertEquals(8, commands.size());
+        var reference = (TextCommand) commands.get(1);
+        for (int i = 0; i < commands.size(); i += 2) {
+            var image = (ImageCommand) commands.get(i);
+            var text = (TextCommand) commands.get(i + 1);
+            assertSame(texture, image.texture());
+            assertEquals(slot, image.bounds());
+            assertEquals(image.transform(), text.transform());
+            assertEquals(reference.glyphs(), text.glyphs());
+        }
+        assertEquals(2, backend.created().size());
+    }
+
+    @Test
+    void mapsLogicalGlyphsAndSvgToExactPhysicalTexelsAndReusesVariants() {
+        TestBackend backend = new TestBackend();
+        RenderManager renderer = new RenderManager(backend);
+        renderer.setScaleAwareRasterization(true);
+        renderer.resize(new Viewport(1000, 750, 800, 600));
+        FontData data = SystemFonts.findDefault().orElseThrow();
+        Font font = renderer.createDynamicFont(data, 14, List.of());
+        var layout = font.layoutBlockRelative("AΩ", TextStyle.DEFAULT);
+        Size measured = layout.size();
+        ImageData svg = ImageData.fromResource("/assets/icons/arrow-right-04.svg", 10, 10);
+        svg.whiten();
+        Texture texture = renderer.createTexture(svg);
+        for (int frame = 0; frame < 2; frame++) {
+            renderer.begin();
+            renderer.withTransform(Transform.scaling(2, 2), () -> {
+                renderer.textLayout(layout, 3.2f, 6, i -> RED);
+                renderer.icon(texture, new Rect(3, 32, 12, 12), ImageStyle.ICON, RED);
+            });
+            renderer.end();
+            var commands = backend.lastDrawList().commands();
+            TextCommand text = (TextCommand) commands.getFirst();
+            var glyph = text.glyphs().getFirst();
+            Glyph reference = Font.load(data, 35, new int[]{'A'}).glyph('A');
+            assertEquals(reference.width(), glyph.bounds().width() * 2.5f, 0.001f);
+            assertEquals(reference.height(), glyph.uv().height() * text.texture().height(), 0.001f);
+            assertEquals(measured, layout.size());
+            ImageCommand icon = (ImageCommand) commands.getLast();
+            assertEquals(30, icon.texture().width());
+            assertEquals(8, icon.bounds().x() * 2.5f, 0.001f);
+            assertEquals(2 + commands.size(), backend.created().size());
+        }
+        renderer.destroyFont(font);
+        renderer.destroyTexture(texture);
+        assertEquals(backend.created().size(), backend.destroyed().size());
+    }
+
+    @Test
     void alignsIconTexelsToFramebufferPixelsAfterWidgetTranslation() {
         TestBackend backend = new TestBackend();
         RenderManager manager = new RenderManager(backend);
@@ -665,6 +772,34 @@ class RenderManagerTest {
         manager.end();
         ImageCommand icon = (ImageCommand) backend.lastDrawList().commands().getFirst();
         assertEquals(new Rect(3.2f, 3.2f, 14.4f, 14.4f), icon.bounds());
+    }
+
+    @Test
+    void preloadsOnlyPagesThatFitAndKeepsOlderGlyphsUsable() {
+        FontData primary = SystemFonts.findDefault().orElseThrow();
+        Font probe = Font.loadDynamic(primary, 20, List.of());
+        Assumptions.assumeTrue(probe.preload("ΩΩ") == 1);
+        long bytes = probe.atlasBytes() - probe.atlas().pixels().length;
+        assertTrue(bytes > 0);
+        Font limited = Font.loadDynamic(primary, 20, List.of(), bytes - 1);
+        assertEquals(1, limited.preload("ΩA"));
+        assertEquals(limited.atlas().pixels().length, limited.atlasBytes());
+        Font fits = Font.loadDynamic(primary, 20, List.of(), bytes);
+        assertEquals(1, fits.preload('Ω', 'Ω'));
+        var original = fits.glyph('Ω');
+        fits.preload("←∂★");
+        assertSame(original, fits.glyph('Ω'));
+        assertEquals(probe.atlasBytes(), fits.atlasBytes());
+        assertTrue(SystemFonts.fallbacksFor(primary, "ABC").isEmpty());
+    }
+
+    @Test
+    void selectsInstalledFallbackFromSampleCoverage() {
+        var primary = SystemFonts.find("Arial");
+        Assumptions.assumeTrue(primary.isPresent() && SystemFonts.find("SegoeIcons").isPresent());
+        var faces = SystemFonts.fallbacksFor(primary.get(), "A\uE700");
+        assertEquals(1, faces.size());
+        assertEquals(2, Font.loadDynamic(primary.get(), 20, faces).preload("A\uE700"));
     }
 
     @Test

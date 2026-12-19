@@ -47,6 +47,22 @@ vec4 gradientColor(float position) {
     }
     return result;
 }
+vec4 compactGradient(float t) {
+    vec4 p = vec4(uPaint[5].zw, uPaint[6].zw);
+    vec3 a = uPaint[1].rgb;
+    vec3 b = vec3(uPaint[1].w, uPaint[2].xy);
+    vec3 c = vec3(uPaint[2].zw, uPaint[3].x);
+    vec3 d = uPaint[3].yzw;
+    vec3 e = uPaint[4].rgb;
+    vec3 f = vec3(uPaint[4].w, uPaint[5].xy);
+    vec3 rgb = a;
+    if (t >= 0.0 && t < p.x) rgb = mix(a, b, t / p.x);
+    if (t >= p.x && t < p.y) rgb = mix(b, c, (t - p.x) / (p.y - p.x));
+    if (t >= p.y && t < p.z) rgb = mix(c, d, (t - p.y) / (p.z - p.y));
+    if (t >= p.z && t < p.w) rgb = mix(d, e, (t - p.z) / (p.w - p.z));
+    if (t >= p.w && t < 1.0) rgb = mix(e, f, (t - p.w) / (1.0 - p.w));
+    return vec4(t >= 1.0 ? f : rgb, uPaint[6].y);
+}
 vec4 paintColor() {
     int type = int(uPaint[6].x);
     if (type == 0) {
@@ -60,8 +76,9 @@ vec4 paintColor() {
     geometry *= factor;
     vec2 delta = vUv * factor - geometry.xy;
     vec2 axis = geometry.zw - geometry.xy;
-    float position = type == 1 ? dot(delta, axis) / dot(axis, axis)
-                              : length(delta / geometry.z);
+    float position = (type == 1 || type == 3) ? dot(delta, axis) / dot(axis, axis)
+                               : length(delta / geometry.z);
+    if (type >= 3) return compactGradient(position);
     if ((uPaint[6].z > 0.0 && position < uPaint[5].x) ||
         (uPaint[6].w > 0.0 && position >= uPaint[5].w)) {
         discard;
@@ -95,7 +112,48 @@ float shapeCoverage(vec2 halfSize, float radius, vec2 pixel) {
     float antialias = max(abs(dot(normal, dx)) + abs(dot(normal, dy)), 0.0001);
     return clamp(0.5 - distance / antialias, 0.0, 1.0);
 }
+#ifdef BLUR
+vec4 gaussian(float sigma) {
+    ivec2 size = textureSize(uTexture, 0);
+    vec2 center = vUv * vec2(size) - 0.5;
+    float spacing = max(1.0, sigma * 0.75);
+    vec4 sum = vec4(0.0);
+    float total = 0.0;
+    for (int j = -4; j <= 4; ++j) {
+        for (int i = -4; i <= 4; ++i) {
+            vec2 samplePoint = floor(center + vec2(i, j) * spacing + 0.5);
+            vec2 d = (samplePoint - center) / max(sigma, 0.125);
+            float weight = exp(-0.5 * dot(d, d));
+            ivec2 index = ivec2(clamp(samplePoint, vec2(0), vec2(size - 1)));
+            vec4 value = texelFetch(uTexture, index, 0);
+            sum += vec4(value.rgb * value.a, value.a) * weight;
+            total += weight;
+        }
+    }
+    return sum * (vColor.a / total);
+}
 void main() {
+    vec2 pixel = max(fwidth(vLocal), vec2(0.0001));
+    vec2 outer = abs(vHalfSize);
+    if (vHalfSize.x < 0.0) {
+        float z = roundedBoxSdf(vLocal, outer, vRadius) / vUv.x;
+        float alpha = vColor.a * (0.5 - 0.5 * tanh(0.79788456 * z * (1.0 + 0.044715 * z * z)));
+        fragColor = vec4(vColor.rgb * alpha, alpha);
+    } else {
+        fragColor = gaussian(vColor.r) * shapeCoverage(outer, vRadius, pixel);
+    }
+}
+#else
+void main() {
+    if (vRadius < -1.25) {
+        vec3 s = texture(uTexture, vUv).rgb;
+        float median = max(min(s.r, s.g), min(max(s.r, s.g), s.b));
+        vec2 texels = fwidth(vUv) * vec2(textureSize(uTexture, 0));
+        float range = max(dot(vec2(3.0), 1.0 / max(texels, vec2(0.0001))), 1.0);
+        float alpha = vColor.a * clamp((median - 0.5) * range + 0.5, 0.0, 1.0);
+        fragColor = vec4(vColor.rgb * alpha, alpha);
+        return;
+    }
     vec2 pixel = max(fwidth(vLocal), vec2(0.0001));
     vec2 outer = abs(vHalfSize);
     float coverage = shapeCoverage(outer, vRadius, pixel);
@@ -113,3 +171,4 @@ void main() {
     }
     fragColor = color * coverage;
 }
+#endif

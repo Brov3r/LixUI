@@ -108,8 +108,12 @@ public final class VulkanBackend implements RenderBackend {
     private long descriptorPool;
     private long pipelineLayout;
     private long pipeline;
+    private long instancePipeline;
+    private long blurPipeline;
     private long maskIncrementPipeline;
     private long maskDecrementPipeline;
+    private long maskRestorePipeline;
+    private long maskReplacePipeline;
     private long uploadCommandPool;
     private VulkanTexture whiteTexture;
     private final FrameSlot[] slots = {new FrameSlot(), new FrameSlot()};
@@ -149,8 +153,12 @@ public final class VulkanBackend implements RenderBackend {
             descriptorSetLayout = createDescriptorSetLayout();
             pipelineLayout = createPipelineLayout();
             pipeline = createPipeline(renderPass, sampleCount, MaskAction.DRAW);
+            instancePipeline = createPipeline(renderPass, sampleCount, MaskAction.DRAW, "rounded_rect", true);
+            blurPipeline = createPipeline(renderPass, sampleCount, MaskAction.DRAW, "blur", false);
             maskIncrementPipeline = createPipeline(renderPass, sampleCount, MaskAction.PUSH);
             maskDecrementPipeline = createPipeline(renderPass, sampleCount, MaskAction.POP);
+            maskRestorePipeline = createPipeline(renderPass, sampleCount, MaskAction.RESTORE);
+            maskReplacePipeline = createPipeline(renderPass, sampleCount, MaskAction.REPLACE);
             uploadCommandPool = createUploadCommandPool(queueFamily);
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 LongBuffer result = stack.mallocLong(1);
@@ -175,6 +183,16 @@ public final class VulkanBackend implements RenderBackend {
      */
     @Override
     public boolean supportsAnalyticShapes() {
+        return true;
+    }
+
+    /**
+     * Reports distance field text support.
+     *
+     * @return true for the built-in shaders
+     */
+    @Override
+    public boolean supportsMsdf() {
         return true;
     }
 
@@ -522,6 +540,10 @@ public final class VulkanBackend implements RenderBackend {
      */
     @Override
     public void draw(DrawList drawList) {
+        draw(drawList, false);
+    }
+
+    void draw(DrawList drawList, boolean clearedBackground) {
         Objects.requireNonNull(drawList, "drawList");
         if (commandBuffer == null) {
             throw new IllegalStateException("beginFrame must be called before draw.");
@@ -533,6 +555,9 @@ public final class VulkanBackend implements RenderBackend {
         drawCallCount = 0;
         flushUploads();
         List<DrawCommand> commands = drawList.commands();
+        if (clearedBackground) {
+            commands = commands.subList(1, commands.size());
+        }
         if (commands.isEmpty()) {
             batches.clear();
             return;
@@ -545,7 +570,7 @@ public final class VulkanBackend implements RenderBackend {
         }
 
         ensureVertexCapacity(vertexFloats);
-        DrawBatch.collect(commands, viewport, whiteTexture, this::sampledTexture, slot.vertices, batches);
+        DrawBatch.collect(commands, viewport, whiteTexture, this::sampledTexture, slot.vertices, batches, true);
         if (batches.isEmpty()) {
             return;
         }
@@ -601,9 +626,11 @@ public final class VulkanBackend implements RenderBackend {
                     previousStop = batch.firstStop();
                 }
                 long batchPipeline = switch (batch.action()) {
-                    case DRAW -> pipeline;
+                    case DRAW -> batch.blur() ? blurPipeline : batch.instanced() ? instancePipeline : pipeline;
                     case PUSH -> maskIncrementPipeline;
                     case POP -> maskDecrementPipeline;
+                    case RESTORE -> maskRestorePipeline;
+                    case REPLACE -> maskReplacePipeline;
                 };
                 if (boundPipeline != batchPipeline) {
                     VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, batchPipeline);
@@ -626,7 +653,11 @@ public final class VulkanBackend implements RenderBackend {
                     VK10.vkCmdBindDescriptorSets(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipelineLayout, 0, descriptorSet, null);
                 }
-                VK10.vkCmdDraw(commandBuffer, batch.vertexCount(), 1, batch.firstVertex(), 0);
+                if (batch.instanced()) {
+                    VK10.vkCmdDraw(commandBuffer, 6, batch.vertexCount(), 0, batch.firstVertex());
+                } else {
+                    VK10.vkCmdDraw(commandBuffer, batch.vertexCount(), 1, batch.firstVertex(), 0);
+                }
                 drawCallCount++;
             }
         }
@@ -679,6 +710,14 @@ public final class VulkanBackend implements RenderBackend {
             VK10.vkDestroyCommandPool(device, uploadCommandPool, null);
             uploadCommandPool = VK10.VK_NULL_HANDLE;
         }
+        if (blurPipeline != VK10.VK_NULL_HANDLE) {
+            VK10.vkDestroyPipeline(device, blurPipeline, null);
+            blurPipeline = VK10.VK_NULL_HANDLE;
+        }
+        if (instancePipeline != VK10.VK_NULL_HANDLE) {
+            VK10.vkDestroyPipeline(device, instancePipeline, null);
+            instancePipeline = VK10.VK_NULL_HANDLE;
+        }
         if (pipeline != VK10.VK_NULL_HANDLE) {
             VK10.vkDestroyPipeline(device, pipeline, null);
             pipeline = VK10.VK_NULL_HANDLE;
@@ -686,6 +725,14 @@ public final class VulkanBackend implements RenderBackend {
         if (maskIncrementPipeline != VK10.VK_NULL_HANDLE) {
             VK10.vkDestroyPipeline(device, maskIncrementPipeline, null);
             maskIncrementPipeline = VK10.VK_NULL_HANDLE;
+        }
+        if (maskRestorePipeline != VK10.VK_NULL_HANDLE) {
+            VK10.vkDestroyPipeline(device, maskRestorePipeline, null);
+            maskRestorePipeline = VK10.VK_NULL_HANDLE;
+        }
+        if (maskReplacePipeline != VK10.VK_NULL_HANDLE) {
+            VK10.vkDestroyPipeline(device, maskReplacePipeline, null);
+            maskReplacePipeline = VK10.VK_NULL_HANDLE;
         }
         if (maskDecrementPipeline != VK10.VK_NULL_HANDLE) {
             VK10.vkDestroyPipeline(device, maskDecrementPipeline, null);
@@ -736,11 +783,11 @@ public final class VulkanBackend implements RenderBackend {
     }
 
     private long createPipeline(long renderPass, int sampleCount, MaskAction action) {
-        return createPipeline(renderPass, sampleCount, action, false);
+        return createPipeline(renderPass, sampleCount, action, "rounded_rect", false);
     }
 
-    long createCompositePipeline(long renderPass, int sampleCount) {
-        return createPipeline(renderPass, sampleCount, MaskAction.DRAW, true);
+    long createCompositePipeline(long renderPass, int sampleCount, boolean blend) {
+        return createPipeline(renderPass, sampleCount, MaskAction.DRAW, "layer", false, blend);
     }
 
     void composite(VkCommandBuffer command, long compositePipeline, Texture texture, Viewport target) {
@@ -759,13 +806,20 @@ public final class VulkanBackend implements RenderBackend {
         }
     }
 
-    private long createPipeline(long renderPass, int sampleCount, MaskAction action, boolean composite) {
+    private long createPipeline(long renderPass, int sampleCount, MaskAction action, String fragment,
+                                 boolean instanced) {
+        return createPipeline(renderPass, sampleCount, action, fragment, instanced, action == MaskAction.DRAW);
+    }
+
+    private long createPipeline(long renderPass, int sampleCount, MaskAction action, String fragment,
+                                 boolean instanced, boolean blend) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            boolean composite = fragment.equals("layer");
             String shader = composite ? "layer" : "rounded_rect";
             long vertexModule = createShaderModule(loadShader(shader + ".vert.spv", stack));
             long fragmentModule;
             try {
-                fragmentModule = createShaderModule(loadShader(shader + ".frag.spv", stack));
+                fragmentModule = createShaderModule(loadShader(fragment + ".frag.spv", stack));
             } catch (RuntimeException | Error exception) {
                 VK10.vkDestroyShaderModule(device, vertexModule, null);
                 throw exception;
@@ -788,7 +842,7 @@ public final class VulkanBackend implements RenderBackend {
                 binding.get(0)
                         .binding(0)
                         .stride(VERTEX_STRIDE)
-                        .inputRate(VK10.VK_VERTEX_INPUT_RATE_VERTEX);
+                        .inputRate(instanced ? VK10.VK_VERTEX_INPUT_RATE_INSTANCE : VK10.VK_VERTEX_INPUT_RATE_VERTEX);
 
                 VkVertexInputAttributeDescription.Buffer attributes =
                         VkVertexInputAttributeDescription.calloc(6, stack);
@@ -864,7 +918,7 @@ public final class VulkanBackend implements RenderBackend {
                         | VK10.VK_COLOR_COMPONENT_B_BIT | VK10.VK_COLOR_COMPONENT_A_BIT
                         : 0;
                 blendAttachment.get(0)
-                        .blendEnable(action == MaskAction.DRAW)
+                        .blendEnable(blend)
                         .srcColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE)
                         .dstColorBlendFactor(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
                         .colorBlendOp(VK10.VK_BLEND_OP_ADD)
@@ -884,6 +938,7 @@ public final class VulkanBackend implements RenderBackend {
                     case DRAW -> VK10.VK_STENCIL_OP_KEEP;
                     case PUSH -> VK10.VK_STENCIL_OP_INCREMENT_AND_CLAMP;
                     case POP -> VK10.VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+                    case RESTORE, REPLACE -> VK10.VK_STENCIL_OP_REPLACE;
                     default -> throw new IllegalStateException("Unknown mask action.");
                 };
                 VkPipelineDepthStencilStateCreateInfo depthStencil =
@@ -894,11 +949,16 @@ public final class VulkanBackend implements RenderBackend {
                                 .depthCompareOp(VK10.VK_COMPARE_OP_ALWAYS)
                                 .depthBoundsTestEnable(false)
                                 .stencilTestEnable(!composite);
+                int compare = switch (action) {
+                    case RESTORE -> VK10.VK_COMPARE_OP_LESS;
+                    case REPLACE -> VK10.VK_COMPARE_OP_ALWAYS;
+                    default -> VK10.VK_COMPARE_OP_EQUAL;
+                };
                 depthStencil.front()
                         .failOp(VK10.VK_STENCIL_OP_KEEP)
                         .passOp(stencilPass)
                         .depthFailOp(VK10.VK_STENCIL_OP_KEEP)
-                        .compareOp(VK10.VK_COMPARE_OP_EQUAL)
+                        .compareOp(compare)
                         .compareMask(0xFF)
                         .writeMask(0xFF)
                         .reference(0);
@@ -906,7 +966,7 @@ public final class VulkanBackend implements RenderBackend {
                         .failOp(VK10.VK_STENCIL_OP_KEEP)
                         .passOp(stencilPass)
                         .depthFailOp(VK10.VK_STENCIL_OP_KEEP)
-                        .compareOp(VK10.VK_COMPARE_OP_EQUAL)
+                        .compareOp(compare)
                         .compareMask(0xFF)
                         .writeMask(0xFF)
                         .reference(0);

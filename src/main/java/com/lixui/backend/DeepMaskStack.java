@@ -62,6 +62,7 @@ final class DeepMaskStack<T extends Texture> {
 
     private DrawBatch<T> atReference(DrawBatch<T> batch) {
         return new DrawBatch<>(batch.firstVertex(), batch.vertexCount(), batch.clip(), batch.texture(),
-                reference, DrawBatch.FULL_STENCIL, batch.action(), batch.paint(), batch.firstStop());
+                reference, DrawBatch.FULL_STENCIL, batch.action(), batch.paint(), batch.firstStop(),
+                batch.instanced(), batch.blur());
     }
 }

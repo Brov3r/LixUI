@@ -8,20 +8,25 @@ import com.lixui.geometry.Transform;
 import com.lixui.graphics.Color;
 import com.lixui.graphics.GradientStop;
 import com.lixui.graphics.Paint;
+import com.lixui.render.command.DrawCommand;
 import com.lixui.render.command.ShapeCommand;
 import com.lixui.text.Font;
 import com.lixui.text.FontData;
 import com.lixui.text.FontStyle;
+import com.lixui.text.Glyph;
 import com.lixui.text.HorizontalAlignment;
 import com.lixui.text.SystemFonts;
+import com.lixui.text.TextDecoration;
 import com.lixui.text.TextGlyph;
 import com.lixui.text.TextLayout;
 import com.lixui.text.TextStyle;
 import com.lixui.text.VerticalAlignment;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,20 +47,90 @@ public final class RenderManager {
     private static final Rect FULL_UV = new Rect(0, 0, 1, 1);
     private static final Paint MASK_PAINT = Paint.solid(Color.WHITE);
     private final RenderBackend backend;
+    private final RasterCache rasters;
+    private boolean scaleAware;
+    private boolean msdf = true;
+    private boolean msdfUnavailable;
     private final DrawList drawList = new DrawList(Rect.EMPTY);
     private final Deque<Transform> transforms = new ArrayDeque<>();
     private final Map<Font, Texture> fontAtlases = new IdentityHashMap<>();
+    private final Map<List<TextGlyph>, PositionedRun> snappedRuns = new IdentityHashMap<>();
+    private final Map<Font, Map<FontStyle, Font>> styles = new IdentityHashMap<>();
     private final Map<Font, Map<ImageData, Texture>> dynamicPages = new IdentityHashMap<>();
     private final MaskMesh<Rect> rectangularMask = new MaskMesh<>();
     private final MaskMesh<Rect> roundedMask = new MaskMesh<>();
     private final MaskMesh<Point> ellipticalMask = new MaskMesh<>();
     private final LinkedHashMap<Curve, List<MeshVertex>> curves = new LinkedHashMap<>(32, 0.75f, true);
+    private Polyline lastPolyline;
     private Viewport viewport;
     private Rect logicalViewport = Rect.EMPTY;
     private Antialiasing antialiasing = Antialiasing.LOW;
     private ShapeTessellator tessellator = Antialiasing.LOW.tessellator();
     private float opacity = 1;
+    private Paint gradientSource;
+    private Paint fadedGradient;
+    private float gradientOpacity;
     private boolean drawing;
+    private long resourceRevision;
+
+    /** Reusable drawing commands for one static element. Record only balanced rendering scopes. */
+    public static final class PaintCache {
+        private RenderManager owner;
+        private long revision;
+        private Transform transform;
+        private Rect clip;
+        private Viewport viewport;
+        private Antialiasing edges;
+        private float opacity;
+        private List<DrawCommand> commands;
+
+        /** Creates an empty recording. */
+        public PaintCache() {
+        }
+
+        /** Discards recorded commands and releases references to their resources. */
+        public void invalidate() {
+            owner = null;
+            commands = null;
+        }
+    }
+
+    /**
+     * Replays a stable drawing or records it at the current transform, clip and opacity.
+     * The action must balance all scopes and have no required side effects. Invalidate the
+     * cache when its contents change. Children can be drawn independently after this call.
+     *
+     * @param cache recording owned by a single element
+     * @param paint drawing to execute on a cache miss
+     * @throws IllegalStateException if no frame is active
+     * @throws NullPointerException if either argument is null
+     */
+    public void drawCached(PaintCache cache, Runnable paint) {
+        Objects.requireNonNull(paint, "paint");
+        if (!drawing) {
+            throw new IllegalStateException("A frame must be active.");
+        }
+        if (cache.owner == this && cache.commands != null && cache.revision == resourceRevision
+                && cache.opacity == opacity && cache.edges == antialiasing && cache.viewport.equals(viewport)
+                && cache.transform.equals(currentTransform()) && cache.clip.equals(clip())) {
+            drawList.replay(cache.commands);
+            return;
+        }
+        cache.commands = null;
+        cache.owner = this;
+        cache.revision = resourceRevision;
+        cache.transform = currentTransform();
+        cache.clip = clip();
+        cache.viewport = viewport;
+        cache.edges = antialiasing;
+        cache.opacity = opacity;
+        List<DrawCommand> commands = drawList.commands();
+        int start = commands.size();
+        paint.run();
+        if (cache.owner == this) {
+            cache.commands = List.copyOf(commands.subList(start, commands.size()));
+        }
+    }
 
     /**
      * Creates a render manager for the supplied backend.
@@ -65,7 +140,35 @@ public final class RenderManager {
      */
     public RenderManager(RenderBackend backend) {
         this.backend = Objects.requireNonNull(backend, "backend");
+        rasters = new RasterCache(backend);
         transforms.push(Transform.IDENTITY);
+    }
+
+    /**
+     * Rasterizes text and non-repeated SVG images at their physical display size.
+     * WidgetManager enables this by default. Direct rendering keeps fixed textures by default.
+     * Variants are cached across frames and released with their original resources.
+     *
+     * @param enabled true to follow viewport density and affine scaling
+     */
+    public void setScaleAwareRasterization(boolean enabled) {
+        if (scaleAware != enabled) {
+            scaleAware = enabled;
+            resourceRevision++;
+        }
+    }
+
+    /**
+     * Selects multichannel distance fields for enlarged text of at least 36 physical pixels.
+     * Enabled by default when scale-aware rasterization and backend support are both available.
+     *
+     * @param enabled false to always rasterize bitmap variants
+     */
+    public void setMsdfEnabled(boolean enabled) {
+        if (msdf != enabled) {
+            msdf = enabled;
+            resourceRevision++;
+        }
     }
 
     /**
@@ -77,6 +180,7 @@ public final class RenderManager {
     public void resize(Viewport viewport) {
         Objects.requireNonNull(viewport, "viewport");
         backend.resize(viewport);
+        snappedRuns.clear();
         this.viewport = viewport;
         logicalViewport = new Rect(0, 0, viewport.logicalWidth(), viewport.logicalHeight());
     }
@@ -102,6 +206,9 @@ public final class RenderManager {
         }
         if (drawing) {
             throw new IllegalStateException("A frame is already in progress.");
+        }
+        if (rasters.trim()) {
+            resourceRevision++;
         }
         transforms.clear();
         transforms.push(Transform.IDENTITY);
@@ -174,7 +281,7 @@ public final class RenderManager {
      * @throws IllegalStateException if no frame is in progress
      */
     public void image(Texture texture, Rect bounds) {
-        list().image(texture, bounds, 0, FULL_UV, applyOpacity(Color.WHITE), currentTransform());
+        image(texture, bounds, FULL_UV, ImageStyle.FILL, 0, Color.WHITE);
     }
 
     /**
@@ -190,7 +297,7 @@ public final class RenderManager {
      * @throws IllegalStateException if no frame is in progress
      */
     public void image(Texture texture, Rect bounds, Rect uv) {
-        list().image(texture, bounds, 0, uv, applyOpacity(Color.WHITE), currentTransform());
+        image(texture, bounds, uv, ImageStyle.FILL, 0, Color.WHITE);
     }
 
     /**
@@ -207,7 +314,56 @@ public final class RenderManager {
      * @throws IllegalStateException if no frame is in progress
      */
     public void image(Texture texture, Rect bounds, float radius, Rect uv, Color tint) {
-        list().image(texture, bounds, radius, uv, applyOpacity(tint), currentTransform());
+        image(texture, bounds, uv, ImageStyle.FILL, radius, tint);
+    }
+
+    /**
+     * Draws a Gaussian-filtered image fitted to the destination. The filter samples up to
+     * nine points per axis, increasing their spacing for wider blurs.
+     *
+     * @param source standalone texture with a top-left origin
+     * @param bounds destination in local units
+     * @param sigma positive standard deviation in source texels
+     * @throws IllegalArgumentException if sigma is invalid or the source is an atlas region
+     * @throws IllegalStateException outside a frame
+     * @throws NullPointerException if the source or bounds are null
+     */
+    public void gaussianBlur(Texture source, Rect bounds, float sigma) {
+        list().blur(Objects.requireNonNull(source), bounds, 0, sigma, false, applyOpacity(Color.WHITE),
+                currentTransform());
+    }
+
+    /**
+     * Draws a blurred part of a separate full-viewport scene texture behind a panel.
+     * The snapshot stays aligned with the viewport as the panel moves. It must be readable
+     * during this pass and must not be the active render target.
+     *
+     * @param scene standalone snapshot with a top-left origin
+     * @param bounds panel rectangle in local units
+     * @param radius panel corner radius
+     * @param sigma positive standard deviation in snapshot texels
+     * @throws IllegalArgumentException for an atlas region or an invalid radius or sigma
+     * @throws IllegalStateException outside a frame
+     * @throws NullPointerException if the scene or bounds are null
+     */
+    public void backgroundBlur(Texture scene, Rect bounds, float radius, float sigma) {
+        list().blur(Objects.requireNonNull(scene), bounds, radius, sigma, true, applyOpacity(Color.WHITE),
+                currentTransform());
+    }
+
+    /**
+     * Draws a soft shadow around and inside a rounded rectangle. Draw the caster afterwards.
+     *
+     * @param bounds local caster bounds including the desired offset
+     * @param radius caster corner radius
+     * @param sigma positive falloff width in local units
+     * @param color shadow color and peak opacity
+     * @throws IllegalArgumentException if radius or sigma is invalid
+     * @throws IllegalStateException outside a frame
+     * @throws NullPointerException if bounds or color is null
+     */
+    public void softShadow(Rect bounds, float radius, float sigma, Color color) {
+        list().blur(null, bounds, radius, sigma, false, applyOpacity(color), currentTransform());
     }
 
     /**
@@ -241,6 +397,26 @@ public final class RenderManager {
      * @throws IllegalStateException if no frame is in progress
      */
     public void image(Texture texture, Rect bounds, Rect uv, ImageStyle style, float radius, Color tint) {
+        if (scaleAware && rasters.vector(texture) && FULL_UV.equals(uv)
+                && style.repeat() == ImageRepeat.NONE && !bounds.isEmpty()) {
+            DrawList target = list();
+            Transform transform = currentTransform();
+            var quad = ImageLayout.resolve(bounds, uv, texture.width(), texture.height(), style);
+            Rect tile = quad.bounds();
+            float scale = rasterScale(transform);
+            int width = Math.round(tile.width() * scale / quad.uv().width());
+            int height = Math.round(tile.height() * scale / quad.uv().height());
+            if (width > 0 && height > 0 && width <= 4096 && height <= 4096) {
+                Texture physical = rasters.vector(texture, width, height);
+                if (pixelAligned(transform)) {
+                    tile = new Rect(tile.x(), tile.y(), width * quad.uv().width() / scale,
+                            height * quad.uv().height() / scale);
+                    tile = snapToPixel(tile, transform);
+                }
+                target.image(physical, tile, radius, quad.uv(), applyOpacity(tint), transform);
+                return;
+            }
+        }
         list().image(texture, bounds, radius, uv, applyOpacity(tint), currentTransform(), style);
     }
 
@@ -256,6 +432,10 @@ public final class RenderManager {
      * @throws IllegalArgumentException if the style repeats a clamped axis
      */
     public void icon(Texture texture, Rect bounds, ImageStyle style, Color tint) {
+        if (scaleAware && rasters.vector(texture)) {
+            image(texture, bounds, FULL_UV, style, 0, tint);
+            return;
+        }
         DrawList target = list();
         Transform transform = currentTransform();
         Rect slot = snapToPixel(bounds, transform);
@@ -305,7 +485,8 @@ public final class RenderManager {
 
     /**
      * Rasterizes a TrueType font and uploads its glyph atlas to the backend.
-     * The default character set covers printable ASCII, Latin-1 and Cyrillic. The returned font is
+     * The default page covers printable ASCII, Latin-1 and Cyrillic. Additional pages are loaded
+     * on demand up to 8 MiB. Pass an explicit code point array for fixed coverage. The returned font is
      * bound to this render manager and must be released with {@link #destroyFont(Font)} when it is
      * no longer needed, unless the backend is closed first.
      *
@@ -316,7 +497,7 @@ public final class RenderManager {
      * @throws IllegalArgumentException if the size is invalid or the data has no TrueType outlines
      */
     public Font createFont(FontData data, float pixelSize) {
-        return createFont(data, pixelSize, Font.defaultCodepoints(), FontStyle.REGULAR, 0);
+        return uploadFont(Font.load(data, pixelSize));
     }
 
     /**
@@ -331,10 +512,21 @@ public final class RenderManager {
      * @throws IllegalArgumentException if the size or a face is invalid
      */
     public Font createDynamicFont(FontData primary, float pixelSize, List<FontData> fallbacks) {
-        Font font = Font.loadDynamic(primary, pixelSize, fallbacks);
-        fontAtlases.put(font, backend.createTexture(font.atlas()));
-        dynamicPages.put(font, new IdentityHashMap<>());
-        return font;
+        return createDynamicFont(primary, pixelSize, fallbacks, Long.MAX_VALUE);
+    }
+
+    /**
+     * Creates a dynamic font with a budget for additional Unicode pages.
+     *
+     * @param primary preferred font face
+     * @param pixelSize logical font height
+     * @param fallbacks faces tried when a glyph is missing
+     * @param pageBudget maximum additional RGBA page bytes beyond the base atlas
+     * @return managed font, released through destroyFont
+     * @throws IllegalArgumentException if the size, budget or a face is invalid
+     */
+    public Font createDynamicFont(FontData primary, float pixelSize, List<FontData> fallbacks, long pageBudget) {
+        return uploadFont(Font.loadDynamic(primary, pixelSize, fallbacks, pageBudget));
     }
 
     /**
@@ -350,7 +542,7 @@ public final class RenderManager {
      *                                  TrueType outlines
      */
     public Font createFont(FontData data, float pixelSize, float letterSpacing) {
-        return createFont(data, pixelSize, Font.defaultCodepoints(), FontStyle.REGULAR, letterSpacing);
+        return uploadFont(Font.load(data, pixelSize, letterSpacing));
     }
 
     /**
@@ -366,7 +558,7 @@ public final class RenderManager {
      * @throws IllegalArgumentException if the size is invalid or the data has no TrueType outlines
      */
     public Font createFont(FontData data, float pixelSize, FontStyle style) {
-        return createFont(data, pixelSize, Font.defaultCodepoints(), style, 0);
+        return uploadFont(Font.load(data, pixelSize, style));
     }
 
     /**
@@ -383,7 +575,7 @@ public final class RenderManager {
      *                                  TrueType outlines
      */
     public Font createFont(FontData data, float pixelSize, FontStyle style, float letterSpacing) {
-        return createFont(data, pixelSize, Font.defaultCodepoints(), style, letterSpacing);
+        return uploadFont(Font.load(data, pixelSize, style, letterSpacing));
     }
 
     /**
@@ -435,8 +627,24 @@ public final class RenderManager {
      */
     public Font createFont(FontData data, float pixelSize, int[] codepoints,
                            FontStyle style, float letterSpacing) {
-        Font font = Font.load(data, pixelSize, codepoints, style, letterSpacing);
+        return uploadFont(Font.load(data, pixelSize, codepoints, style, letterSpacing));
+    }
+
+    /**
+     * Uploads a font prepared on a worker thread. Call this on the render thread.
+     *
+     * @param font CPU font with a baked base page
+     * @return the same font registered with this renderer
+     * @throws IllegalArgumentException if the font is already registered
+     */
+    public Font uploadFont(Font font) {
+        if (fontAtlases.containsKey(font)) {
+            throw new IllegalArgumentException("Font already registered.");
+        }
         fontAtlases.put(font, backend.createTexture(font.atlas()));
+        if (font.isDynamic()) {
+            dynamicPages.put(font, new IdentityHashMap<>());
+        }
         return font;
     }
 
@@ -480,12 +688,32 @@ public final class RenderManager {
         Optional<FontData> face = style == FontStyle.REGULAR
                 ? regular : SystemFonts.find(family, style);
         Font font = face
-                .map(data -> Font.load(data, pixelSize, Font.defaultCodepoints(),
-                        FontStyle.REGULAR, letterSpacing))
-                .orElseGet(() -> Font.load(regular.get(), pixelSize, Font.defaultCodepoints(),
-                        style, letterSpacing));
-        fontAtlases.put(font, backend.createTexture(font.atlas()));
-        return Optional.of(font);
+                .map(data -> Font.load(data, pixelSize, FontStyle.REGULAR, letterSpacing))
+                .orElseGet(() -> Font.load(regular.get(), pixelSize, style, letterSpacing));
+        return Optional.of(uploadFont(font));
+    }
+
+    /**
+     * Resolves a managed synthetic face for labels without an explicit family.
+     * Variants are shared and released automatically when the original font is destroyed.
+     *
+     * @param base inherited font
+     * @param style requested style, regular preserves the inherited face
+     * @return managed face for this style
+     * @throws IllegalArgumentException if the base belongs to a different renderer
+     */
+    public Font styledFont(Font base, FontStyle style) {
+        requireAtlas(base);
+        if (style == FontStyle.REGULAR || base.style() == style) {
+            return base;
+        }
+        Map<FontStyle, Font> family = styles.computeIfAbsent(base, ignored -> new EnumMap<>(FontStyle.class));
+        Font result = family.get(style);
+        if (result == null || !fontAtlases.containsKey(result)) {
+            result = uploadFont(base.styled(style));
+            family.put(style, result);
+        }
+        return result;
     }
 
     /**
@@ -496,7 +724,14 @@ public final class RenderManager {
      * @throws NullPointerException if {@code font} is null
      */
     public void destroyFont(Font font) {
+        resourceRevision++;
         Objects.requireNonNull(font, "font");
+        Map<FontStyle, Font> family = styles.remove(font);
+        if (family != null) {
+            family.values().forEach(this::destroyFont);
+        }
+        rasters.remove(font);
+        snappedRuns.clear();
         Texture atlas = fontAtlases.remove(font);
         Map<ImageData, Texture> pages = dynamicPages.remove(font);
         if (pages != null) {
@@ -767,18 +1002,19 @@ public final class RenderManager {
         Rect area = null;
         if (isTranslation(transform)) {
             // Snapping can move an edge into the clip by half a physical pixel.
-            float dx = 0.5f / viewport.scaleX();
-            float dy = 0.5f / viewport.scaleY();
+            float dx = (scaleAware ? 1.5f : 0.5f) / viewport.scaleX();
+            float dy = (scaleAware ? 1.5f : 0.5f) / viewport.scaleY();
             area = new Rect(clip.x() - transform.m02() - x - dx, clip.y() - transform.m12() - y - dy,
                     clip.width() + 2 * dx, clip.height() + 2 * dy);
         }
         List<TextGlyph> glyphs = new ArrayList<>();
         List<Color> colors = new ArrayList<>();
+        float height = rasterHeight(layout.font(), transform);
         layout.forEachGlyph(area, (glyph, index) -> {
-            glyphs.add(positionGlyph(glyph, x, y, transform));
+            glyphs.add(positionGlyph(glyph, x, y, transform, height));
             colors.add(applyOpacity(Objects.requireNonNull(colorAt.apply(index), "color")));
         });
-        submitText(target, layout.font(), atlas, glyphs, colors, transform);
+        submitText(target, layout.font(), atlas, glyphs, colors, transform, height);
     }
 
     private Texture requireAtlas(Font font) {
@@ -789,9 +1025,46 @@ public final class RenderManager {
         return atlas;
     }
 
-    private TextGlyph positionGlyph(TextGlyph glyph, float x, float y, Transform transform) {
+    private float rasterScale(Transform pose) {
+        double a = pose.m00() * viewport.scaleX();
+        double b = pose.m01() * viewport.scaleX();
+        double c = pose.m10() * viewport.scaleY();
+        double d = pose.m11() * viewport.scaleY();
+        if (b == 0 && c == 0) {
+            return (float) Math.max(Math.abs(a), Math.abs(d));
+        }
+        // The largest singular value stays constant for a rotating plane. Column lengths
+        // vary with tilt and would repeatedly reshape SVG view boxes and rebuild font pages.
+        return (float) ((Math.hypot(a + d, b - c) + Math.hypot(a - d, b + c)) * 0.5);
+    }
+
+    private float scaleY(Transform transform) {
+        return (float) Math.hypot(transform.m01() * viewport.scaleX(), transform.m11() * viewport.scaleY());
+    }
+
+    private float rasterHeight(Font font, Transform transform) {
+        if (!scaleAware) {
+            return 0;
+        }
+        float scale = rasterScale(transform);
+        if (Math.abs(scale - 1) < 0.0001f || scale == 0) {
+            return 0;
+        }
+        float height = Math.clamp(Math.round(font.pixelSize() * scale * 4) * 0.25f, 1, 192);
+        if (scale > 1 && height >= 36 && msdf && !msdfUnavailable && backend.supportsMsdf()) {
+            return -height;
+        }
+        return height == font.pixelSize() ? 0 : height;
+    }
+
+    private TextGlyph positionGlyph(TextGlyph glyph, float x, float y, Transform transform, float height) {
         Rect bounds = glyph.bounds();
-        return new TextGlyph(snapToPixel(bounds, transform, x, y), glyph.uv());
+        if (height != 0) {
+            return new TextGlyph(new Rect(bounds.x() + x, bounds.y() + y, bounds.width(), bounds.height()),
+                    glyph.uv());
+        }
+        Rect snapped = snapToPixel(bounds, transform, x, y);
+        return bounds == snapped ? glyph : new TextGlyph(snapped, glyph.uv());
     }
 
     private void drawText(Font font, String text, float x, float y, Paint paint,
@@ -808,34 +1081,140 @@ public final class RenderManager {
         }
         Transform transform = currentTransform();
         Color solid = paint instanceof Paint.Solid value ? value.color() : null;
+        float height = rasterHeight(font, transform);
+        if (solid != null && height == 0 && isTranslation(transform) && relative.size() <= 512
+                && font.usesBaseAtlas(relative)) {
+            target.solidText(atlas, snappedRun(relative, x, y, transform), solid, transform);
+            return;
+        }
         List<TextGlyph> glyphs = new ArrayList<>(relative.size());
         List<Color> colors = new ArrayList<>(relative.size());
         for (TextGlyph glyph : relative) {
-            TextGlyph positioned = positionGlyph(glyph, x, y, transform);
+            TextGlyph positioned = positionGlyph(glyph, x, y, transform, height);
             glyphs.add(positioned);
             colors.add(solid != null ? solid : paint.colorAt(positioned.bounds().center()));
         }
-        submitText(target, font, atlas, glyphs, colors, transform);
+        submitText(target, font, atlas, glyphs, colors, transform, height);
+    }
+
+    private record PositionedRun(float x, float y, float fractionX, float fractionY, List<TextGlyph> glyphs) {
+    }
+
+    private List<TextGlyph> snappedRun(List<TextGlyph> relative, float x, float y, Transform pose) {
+        float sx = pose.m02() * viewport.scaleX();
+        float sy = pose.m12() * viewport.scaleY();
+        float fx = sx - (float) Math.floor(sx);
+        float fy = sy - (float) Math.floor(sy);
+        PositionedRun cached = snappedRuns.get(relative);
+        if (cached != null && cached.x == x && cached.y == y && cached.fractionX == fx && cached.fractionY == fy) {
+            return cached.glyphs;
+        }
+        List<TextGlyph> positioned = new ArrayList<>(relative.size());
+        for (TextGlyph glyph : relative) {
+            positioned.add(positionGlyph(glyph, x, y, pose, 0));
+        }
+        if (snappedRuns.size() >= 512) {
+            snappedRuns.clear();
+        }
+        List<TextGlyph> result = List.copyOf(positioned);
+        snappedRuns.put(relative, new PositionedRun(x, y, fx, fy, result));
+        return result;
     }
 
     private void submitText(DrawList target, Font font, Texture atlas, List<TextGlyph> glyphs,
-                            List<Color> colors, Transform transform) {
+                            List<Color> colors, Transform transform, float height) {
         Map<ImageData, Texture> pages = dynamicPages.get(font);
-        if (pages == null) {
+        if (height == 0 && font.usesBaseAtlas(glyphs)) {
             target.text(atlas, glyphs, colors, transform);
             return;
         }
         // Only adjacent glyphs may be batched together: combining marks can overlap.
         int start = 0;
+        int end = 0;
         while (start < glyphs.size()) {
             ImageData image = font.atlas(glyphs.get(start));
-            int end = start + 1;
-            while (end < glyphs.size() && font.atlas(glyphs.get(end)) == image) {
+            if (start == end) {
                 end++;
+                while (end < glyphs.size() && font.atlas(glyphs.get(end)) == image) {
+                    end++;
+                }
             }
-            Texture texture = image == font.atlas() ? atlas : pages.computeIfAbsent(image, backend::createTexture);
+            if (height < 0) {
+                try {
+                    var field = rasters.field(font, glyphs, start, end);
+                    int next = start;
+                    do {
+                        TextGlyph original = glyphs.get(next);
+                        Glyph glyph = Objects.requireNonNull(field.glyphs().get(original.uv()));
+                        Rect rect = new Rect(original.bounds().x() + glyph.offsetX(),
+                                original.bounds().y() + glyph.offsetY(), glyph.width(), glyph.height());
+                        glyphs.set(next++, new TextGlyph(rect, glyph.uv()));
+                    }
+                    while (next < end && field.glyphs().containsKey(glyphs.get(next).uv()));
+                    target.msdfText(field.texture(), glyphs.subList(start, next), colors.subList(start, next),
+                            transform);
+                    start = next;
+                    continue;
+                } catch (LinkageError unavailable) {
+                    LoggerFactory.getLogger(RenderManager.class).warn("MSDF unavailable; using bitmaps.", unavailable);
+                    msdfUnavailable = true;
+                    height = -height;
+                }
+            }
+            Texture texture;
+            if (height > 0) {
+                var variant = rasters.font(font, glyphs.get(start), height);
+                texture = variant.texture();
+                for (int i = start; i < end; i++) {
+                    TextGlyph original = glyphs.get(i);
+                    Glyph replacement = variant.glyphs().get(original.uv());
+                    Rect rect = new Rect(original.bounds().x() + replacement.offsetX(),
+                            original.bounds().y() + replacement.offsetY(), replacement.width(), replacement.height());
+                    glyphs.set(i, new TextGlyph(snapToPixel(rect, transform), replacement.uv()));
+                }
+            } else {
+                texture = image == font.atlas() ? atlas : pages.computeIfAbsent(image, backend::createTexture);
+            }
             target.text(texture, glyphs.subList(start, end), colors.subList(start, end), transform);
             start = end;
+        }
+    }
+
+    /**
+     * Draws the requested text rules across one run. Axis-aligned rules have integral physical
+     * edges and a minimum thickness of one framebuffer pixel.
+     *
+     * @param font face defining the rule positions
+     * @param decoration requested lines
+     * @param x start of the run
+     * @param baseline logical baseline of this line
+     * @param width advance of the decorated run
+     * @param color rule tint
+     */
+    public void textDecoration(Font font, TextDecoration decoration, float x, float baseline,
+                               float width, Color color) {
+        float thickness = font.pixelSize() * 0.065f;
+        if (decoration.hasUnderline()) {
+            textRule(x, baseline + font.pixelSize() * 0.08f, width, thickness, color);
+        }
+        if (decoration.hasStrikethrough()) {
+            textRule(x, baseline - font.ascent() * 0.32f, width, thickness, color);
+        }
+    }
+
+    private void textRule(float x, float y, float width, float thickness, Color color) {
+        Transform pose = currentTransform();
+        if (pixelAligned(pose)) {
+            float sy = scaleY(pose);
+            thickness = Math.max(1, Math.round(thickness * sy)) / sy;
+            Rect aligned = snapToPixel(new Rect(x, y, width, thickness), pose);
+            float right = (Math.round(((x + width) * pose.m00() + pose.m02()) * viewport.scaleX())
+                    / viewport.scaleX() - pose.m02()) / pose.m00();
+            if (right > aligned.x()) {
+                rect(new Rect(aligned.x(), aligned.y(), right - aligned.x(), thickness), color);
+            }
+        } else {
+            rect(new Rect(x, y, width, thickness), color);
         }
     }
 
@@ -846,9 +1225,11 @@ public final class RenderManager {
     private Rect snapToPixel(Rect bounds, Transform transform, float dx, float dy) {
         float x = bounds.x() + dx;
         float y = bounds.y() + dy;
-        if (isTranslation(transform)) {
-            x = Math.round((x + transform.m02()) * viewport.scaleX()) / viewport.scaleX() - transform.m02();
-            y = Math.round((y + transform.m12()) * viewport.scaleY()) / viewport.scaleY() - transform.m12();
+        if (pixelAligned(transform)) {
+            x = (Math.round((x * transform.m00() + transform.m02()) * viewport.scaleX())
+                    / viewport.scaleX() - transform.m02()) / transform.m00();
+            y = (Math.round((y * transform.m11() + transform.m12()) * viewport.scaleY())
+                    / viewport.scaleY() - transform.m12()) / transform.m11();
         }
         if (x == bounds.x() && y == bounds.y()) {
             return bounds;
@@ -1318,6 +1699,14 @@ public final class RenderManager {
         list();
         ShapeTessellator builder = curveTessellator();
         Paint fill = meshPaint(paint);
+        // A circular arc with a solid fill can rotate without changing the tessellation or paint.
+        boolean rotate = type == Primitive.ARC_OUTLINE && a == b && start != 0
+                && paint instanceof Paint.Solid && backend.supportsGradientMeshes();
+        Transform pose = currentTransform();
+        if (rotate) {
+            pose = pose.multiply(Transform.rotation(start).around(center));
+            start = 0;
+        }
         Curve key = new Curve(type, center, a, b, start, sweep, width, fill, builder.quality());
         List<MeshVertex> vertices = curves.get(key);
         if (vertices == null) {
@@ -1329,14 +1718,20 @@ public final class RenderManager {
             };
             // Animated shapes and unusually dense gradients must not grow the cache indefinitely.
             if (vertices.size() <= 1024) {
-                vertices = List.copyOf(vertices);
                 curves.put(key, vertices);
                 if (curves.size() > 64) {
                     curves.pollFirstEntry();
                 }
             }
         }
-        drawMesh(vertices, paint);
+        if (rotate) {
+            list().gradientMesh(vertices, null, pose);
+        } else {
+            drawMesh(vertices, paint);
+        }
+    }
+
+    private record Polyline(List<Point> points, float width, Paint paint, float quality, List<MeshVertex> mesh) {
     }
 
     /**
@@ -1354,7 +1749,19 @@ public final class RenderManager {
         Objects.requireNonNull(paint, "paint");
         paint = applyOpacity(paint);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokePolyline(points, width, meshPaint(paint)), paint);
+        Paint fill = meshPaint(paint);
+        if (points.size() > 128) {
+            drawMesh(tessellator.strokePolyline(points, width, fill), paint);
+            return;
+        }
+        Polyline line = lastPolyline;
+        if (line == null || width != line.width || line.quality != tessellator.quality()
+                || !fill.equals(line.paint) || !line.points.equals(points)) {
+            line = new Polyline(List.copyOf(points), width, fill, tessellator.quality(),
+                    tessellator.strokePolyline(points, width, fill));
+            lastPolyline = line;
+        }
+        drawMesh(line.mesh, paint);
     }
 
     /**
@@ -1578,8 +1985,10 @@ public final class RenderManager {
      * @throws UnsupportedOperationException if the backend does not support custom sampling options
      */
     public Texture createTexture(ImageData image, TextureOptions options) {
-        return backend.createTexture(Objects.requireNonNull(image, "image"),
+        Texture texture = backend.createTexture(Objects.requireNonNull(image, "image"),
                 Objects.requireNonNull(options, "options"));
+        rasters.register(texture, image);
+        return texture;
     }
 
     /**
@@ -1589,7 +1998,14 @@ public final class RenderManager {
      * @throws NullPointerException if {@code texture} is null
      */
     public void destroyTexture(Texture texture) {
+        resourceRevision++;
+        rasters.remove(texture);
         backend.destroyTexture(Objects.requireNonNull(texture, "texture"));
+    }
+
+    private static boolean pixelAligned(Transform transform) {
+        return transform.m01() == 0 && transform.m10() == 0 && transform.m00() > 0
+                && transform.m00() == transform.m11();
     }
 
     private static boolean isTranslation(Transform transform) {
@@ -1614,8 +2030,8 @@ public final class RenderManager {
     }
 
     private void drawMesh(List<MeshVertex> vertices, Paint paint) {
-        if (!(paint instanceof Paint.Solid) && backend.supportsGradientMeshes()) {
-            list().gradientMesh(vertices, paint, currentTransform());
+        if (backend.supportsGradientMeshes()) {
+            list().gradientMesh(vertices, paint instanceof Paint.Solid ? null : paint, currentTransform());
         } else {
             drawMesh(vertices);
         }
@@ -1629,13 +2045,20 @@ public final class RenderManager {
         if (opacity >= 1) {
             return paint;
         }
-        return switch (paint) {
-            case Paint.Solid solid -> Paint.solid(applyOpacity(solid.color()));
-            case Paint.LinearGradient linear -> Paint.linear(linear.start(), linear.end(),
-                    fadeStops(linear.stops()));
-            case Paint.RadialGradient radial -> Paint.radial(radial.center(), radial.radius(),
-                    fadeStops(radial.stops()));
-        };
+        if (paint instanceof Paint.Solid solid) {
+            return Paint.solid(applyOpacity(solid.color()));
+        }
+        if (paint != gradientSource || gradientOpacity != opacity) {
+            if (paint instanceof Paint.LinearGradient linear) {
+                fadedGradient = Paint.linear(linear.start(), linear.end(), fadeStops(linear.stops()));
+            } else {
+                var radial = (Paint.RadialGradient) paint;
+                fadedGradient = Paint.radial(radial.center(), radial.radius(), fadeStops(radial.stops()));
+            }
+            gradientSource = paint;
+            gradientOpacity = opacity;
+        }
+        return fadedGradient;
     }
 
     private List<GradientStop> fadeStops(List<GradientStop> stops) {

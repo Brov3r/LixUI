@@ -6,6 +6,7 @@ import com.lixui.geometry.Transform;
 import com.lixui.graphics.Color;
 import com.lixui.text.TextGlyph;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -21,6 +22,7 @@ public final class TextCommand implements DrawCommand {
     private final Rect bounds;
     private final Rect clip;
     private final Transform transform;
+    private final boolean msdf;
 
     /**
      * Creates a text batch and computes its local bounds.
@@ -35,9 +37,58 @@ public final class TextCommand implements DrawCommand {
      */
     public TextCommand(Texture texture, List<TextGlyph> glyphs, List<Color> colors,
                        Rect clip, Transform transform) {
+        this(texture, glyphs, colors, clip, transform, false);
+    }
+
+    /**
+     * Creates a batch with the specified glyph encoding.
+     *
+     * @param texture glyph atlas
+     * @param glyphs positioned quads
+     * @param colors tint per glyph
+     * @param clip active clip
+     * @param transform run transformation
+     * @param msdf true for an RGB distance field with a six-texel range
+     * @throws IllegalArgumentException if the run is empty or tint count differs
+     * @throws NullPointerException if a required argument is null
+     */
+    public TextCommand(Texture texture, List<TextGlyph> glyphs, List<Color> colors,
+                       Rect clip, Transform transform, boolean msdf) {
+        this(texture, glyphs, List.copyOf(colors), clip, transform, null, msdf);
+    }
+
+    /**
+     * Indicates how to sample this batch.
+     *
+     * @return true for multichannel signed distance field glyphs
+     */
+    public boolean msdf() {
+        return msdf;
+    }
+
+    /**
+     * Creates a uniformly tinted run without storing a color array.
+     *
+     * @param texture glyph atlas
+     * @param glyphs positioned quads
+     * @param color shared glyph tint
+     * @param clip active clip
+     * @param transform run transformation
+     * @return immutable text command
+     * @throws IllegalArgumentException if the run is empty
+     * @throws NullPointerException if a required argument is null
+     */
+    public static TextCommand solid(Texture texture, List<TextGlyph> glyphs, Color color,
+                                    Rect clip, Transform transform) {
+        return new TextCommand(texture, glyphs, null, clip, transform, Objects.requireNonNull(color), false);
+    }
+
+    private TextCommand(Texture texture, List<TextGlyph> glyphs, List<Color> colors,
+                        Rect clip, Transform transform, Color tint, boolean msdf) {
+        this.msdf = msdf;
         this.texture = Objects.requireNonNull(texture, "texture");
         this.glyphs = List.copyOf(Objects.requireNonNull(glyphs, "glyphs"));
-        this.colors = List.copyOf(Objects.requireNonNull(colors, "colors"));
+        this.colors = tint == null ? colors : Collections.nCopies(this.glyphs.size(), tint);
         this.clip = Objects.requireNonNull(clip, "clip");
         this.transform = Objects.requireNonNull(transform, "transform");
         if (this.glyphs.isEmpty()) {

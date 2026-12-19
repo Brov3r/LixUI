@@ -102,6 +102,12 @@ public record Rect(float x, float y, float width, float height) {
         if (right <= left || bottom <= top) {
             return EMPTY;
         }
+        if (left == x && top == y && right == right() && bottom == bottom()) {
+            return this;
+        }
+        if (left == other.x && top == other.y && right == other.right() && bottom == other.bottom()) {
+            return other;
+        }
         return new Rect(left, top, right - left, bottom - top);
     }
 }

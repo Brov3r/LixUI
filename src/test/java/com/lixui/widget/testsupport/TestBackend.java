@@ -12,7 +12,7 @@ import java.util.List;
 /**
  * A render backend that records frames, textures and viewport changes for tests.
  */
-public final class TestBackend implements RenderBackend {
+public class TestBackend implements RenderBackend {
     private final List<Texture> created = new ArrayList<>();
     private final List<Texture> destroyed = new ArrayList<>();
     private DrawList lastDrawList;

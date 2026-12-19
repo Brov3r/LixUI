@@ -10,6 +10,15 @@ import java.util.Objects;
  */
 public interface RenderBackend extends AutoCloseable {
     /**
+     * Indicates support for multichannel signed distance field glyphs.
+     *
+     * @return true if the backend decodes MSDF text commands
+     */
+    default boolean supportsMsdf() {
+        return false;
+    }
+
+    /**
      * Reports whether this backend evaluates analytic shapes and gradients on the GPU.
      * The default preserves tessellated commands for existing backend implementations.
      *

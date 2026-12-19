@@ -15,7 +15,9 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.WeakHashMap;
 
 /**
  * An RGBA8 image in row-major order, starting at the top-left pixel.
@@ -27,6 +29,54 @@ import java.util.Objects;
  * @param pixels RGBA bytes, four per pixel, from the top row to the bottom row
  */
 public record ImageData(int width, int height, byte[] pixels) {
+    // Keep the public RGBA record intact. Only decoded SVG payloads carry a vector source.
+    private static final Map<ImageData, VectorSource> VECTORS = new WeakHashMap<>();
+
+    static synchronized VectorSource source(ImageData image) {
+        return VECTORS.get(image);
+    }
+
+    private static synchronized void remember(ImageData image, VectorSource source) {
+        VECTORS.put(image, source);
+    }
+
+    /**
+     * Converts this image to a white alpha mask in place, including future SVG rasterizations.
+     */
+    public void whiten() {
+        for (int i = 0; i < pixels.length; i += 4) {
+            pixels[i] = (byte) 255;
+            pixels[i + 1] = (byte) 255;
+            pixels[i + 2] = (byte) 255;
+        }
+        VectorSource vector = source(this);
+        if (vector != null) {
+            remember(this, new VectorSource(vector.document, vector.smooth, true));
+        }
+    }
+
+    record VectorSource(SVGDocument document, boolean smooth, boolean mask) {
+        ImageData rasterize(int width, int height) {
+            payloadSize(width, height);
+            BufferedImage target = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D graphics = target.createGraphics();
+            try {
+                graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                        smooth ? RenderingHints.VALUE_ANTIALIAS_ON : RenderingHints.VALUE_ANTIALIAS_OFF);
+                graphics.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+                synchronized (document) {
+                    document.render(null, graphics, new ViewBox(0, 0, width, height));
+                }
+            } finally {
+                graphics.dispose();
+            }
+            ImageData image = toImageData(target);
+            if (mask) {
+                image.whiten();
+            }
+            return image;
+        }
+    }
     /**
      * Creates image data, validating its dimensions and payload size.
      *
@@ -203,17 +253,10 @@ public record ImageData(int width, int height, byte[] pixels) {
                 width = (int) Math.ceil(document.size().getWidth());
                 height = (int) Math.ceil(document.size().getHeight());
             }
-            payloadSize(width, height);
-            BufferedImage target = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-            Graphics2D graphics = target.createGraphics();
-            try {
-                graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
-                        smooth ? RenderingHints.VALUE_ANTIALIAS_ON : RenderingHints.VALUE_ANTIALIAS_OFF);
-                document.render(null, graphics, new ViewBox(0, 0, width, height));
-            } finally {
-                graphics.dispose();
-            }
-            return toImageData(target);
+            VectorSource vector = new VectorSource(document, smooth, false);
+            ImageData image = vector.rasterize(width, height);
+            remember(image, vector);
+            return image;
         }
         BufferedImage image = ImageIO.read(input);
         if (image == null) {
