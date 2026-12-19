@@ -987,6 +987,16 @@ public class Input extends Panel {
     }
 
     /**
+     * Reports whether the editor can currently receive committed and provisional text.
+     *
+     * @return true when editing is allowed
+     */
+    @Override
+    protected boolean acceptsTextInput() {
+        return !readOnly;
+    }
+
+    /**
      * Resets the caret blink and cancels an unfinished selection drag when focus is lost.
      *
      * @param focused true when this widget gained focus

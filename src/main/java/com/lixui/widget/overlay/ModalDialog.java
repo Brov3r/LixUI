@@ -86,6 +86,16 @@ public class ModalDialog extends Popup {
     }
 
     /**
+     * Prevents host actions while the dialog is open, including outside its panel.
+     *
+     * @return true while the dialog is open
+     */
+    @Override
+    protected boolean blocksHostInput() {
+        return isOpen();
+    }
+
+    /**
      * Returns the dialog title.
      *
      * @return the title, or an empty string when none is assigned

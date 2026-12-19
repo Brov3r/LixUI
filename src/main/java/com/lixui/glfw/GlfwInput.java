@@ -4,6 +4,18 @@ import com.lixui.input.InputState;
 import com.lixui.input.Key;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
+import com.lixui.input.event.CharTyped;
+import com.lixui.input.event.FocusChanged;
+import com.lixui.input.event.InputEvent;
+import com.lixui.input.event.KeyPressed;
+import com.lixui.input.event.KeyReleased;
+import com.lixui.input.event.PointerEntered;
+import com.lixui.input.event.PointerExited;
+import com.lixui.input.event.PointerMoved;
+import com.lixui.input.event.PointerPressed;
+import com.lixui.input.event.PointerReleased;
+import com.lixui.input.event.PointerScrolled;
+import com.lixui.input.event.TextComposition;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWCharCallback;
 import org.lwjgl.glfw.GLFWCursorEnterCallback;
@@ -22,6 +34,7 @@ import java.nio.IntBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -37,7 +50,7 @@ public final class GlfwInput implements AutoCloseable {
     // GLFW callback installation and removal are confined to the event thread.
     private static final Map<Long, GlfwInput> ACTIVE = new HashMap<>();
     private final long window;
-    private final InputState input;
+    private final Predicate<InputEvent> input;
     private GlfwInput previousAdapter;
     private GLFWCursorPosCallback cursorPosCallback;
     private GLFWMouseButtonCallback mouseButtonCallback;
@@ -62,7 +75,11 @@ public final class GlfwInput implements AutoCloseable {
     private int installedCallbacks;
     private boolean closed;
 
-    private GlfwInput(long window, InputState input) {
+    private double lastX;
+    private double lastY;
+    private boolean relative;
+
+    private GlfwInput(long window, Predicate<InputEvent> input) {
         this.window = window;
         this.input = input;
         readPointer();
@@ -80,6 +97,62 @@ public final class GlfwInput implements AutoCloseable {
      */
     public static GlfwInput install(long window, InputState input) {
         Objects.requireNonNull(input, "input");
+        return installAdapter(window, event -> {
+            input.add(event);
+            return false;
+        });
+    }
+
+    /**
+     * Installs a synchronous filter such as {@code manager::processInput}. Consumed input skips
+     * the previous host callback. Focus and cursor boundary notifications are always shared.
+     * The filter receives the initial window focus state and must run on the GLFW event thread.
+     *
+     * @param window GLFW window handle
+     * @param filter event handler returning true to suppress the host callback
+     * @return adapter to close before destroying the window
+     * @throws IllegalArgumentException if the handle is null
+     * @throws NullPointerException if the filter is null
+     */
+    public static GlfwInput installFiltered(long window, Predicate<InputEvent> filter) {
+        GlfwInput adapter = installAdapter(window, Objects.requireNonNull(filter, "filter"));
+        try {
+            filter.test(new FocusChanged(GLFW.glfwGetWindowAttrib(window, GLFW.GLFW_FOCUSED) != 0));
+            return adapter;
+        } catch (RuntimeException | Error failure) {
+            adapter.close();
+            throw failure;
+        }
+    }
+
+    /**
+     * Uses GLFW motion deltas to drive a bounded virtual pointer for games with a locked cursor.
+     * The host retains control of cursor visibility and receives the original native coordinates.
+     *
+     * @param enabled true to start a virtual pointer at the center of the window
+     * @throws IllegalStateException if the adapter is closed
+     */
+    public void setRelativePointer(boolean enabled) {
+        if (closed) {
+            throw new IllegalStateException("GLFW input adapter is closed.");
+        }
+        if (relative != enabled) {
+            relative = enabled;
+            readPointer();
+            if (enabled) {
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    IntBuffer size = stack.mallocInt(2);
+                    GLFW.glfwGetWindowSize(window, size, size.slice(1, 1));
+                    pointerX = size.get(0) / 2f;
+                    pointerY = size.get(1) / 2f;
+                }
+            }
+            outsideDuringCapture = false;
+            input.test(new PointerEntered(pointerX, pointerY));
+        }
+    }
+
+    private static GlfwInput installAdapter(long window, Predicate<InputEvent> input) {
         if (window == MemoryUtil.NULL) {
             throw new IllegalArgumentException("Window handle must not be null.");
         }
@@ -217,58 +290,65 @@ public final class GlfwInput implements AutoCloseable {
                 }
             }
         }
-        input.textComposition("", preview.toString(), offset);
-        if (previousPreedit != null) {
+        boolean consumed = input.test(new TextComposition("", preview.toString(), offset));
+        if (!consumed && previousPreedit != null) {
             previousPreedit.invoke(handle, count, characters, blocks, sizes, focusedBlock, caret);
         }
     }
 
     private void onCursorPos(long ignoredWindow, double xpos, double ypos) {
-        pointerX = (float) xpos;
-        pointerY = (float) ypos;
+        pointerX = (float) (relative ? pointerX + xpos - lastX : xpos);
+        pointerY = (float) (relative ? pointerY + ypos - lastY : ypos);
+        lastX = xpos;
+        lastY = ypos;
         // Native mouse capture can delay the leave callback until the last button is released.
-        if (pressedButtons != 0 || outsideDuringCapture) {
+        if (relative || pressedButtons != 0 || outsideDuringCapture) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 IntBuffer width = stack.mallocInt(1);
                 IntBuffer height = stack.mallocInt(1);
                 GLFW.glfwGetWindowSize(window, width, height);
-                boolean outside = xpos < 0 || ypos < 0 || xpos >= width.get(0) || ypos >= height.get(0);
+                if (relative) {
+                    pointerX = Math.clamp(pointerX, 0, Math.max(0, width.get(0) - 1));
+                    pointerY = Math.clamp(pointerY, 0, Math.max(0, height.get(0) - 1));
+                }
+                boolean outside = !relative && (xpos < 0 || ypos < 0 || xpos >= width.get(0) || ypos >= height.get(0));
                 if (outside != outsideDuringCapture) {
                     outsideDuringCapture = outside;
                     if (outside) {
-                        input.pointerExited(pointerX, pointerY);
+                        input.test(new PointerExited(pointerX, pointerY));
                     } else {
-                        input.pointerEntered(pointerX, pointerY);
+                        input.test(new PointerEntered(pointerX, pointerY));
                     }
                 }
             }
         }
-        input.pointerMoved(pointerX, pointerY);
-        if (previousCursorPos != null) {
+        boolean consumed = input.test(new PointerMoved(pointerX, pointerY));
+        if (!consumed && previousCursorPos != null) {
             previousCursorPos.invoke(ignoredWindow, xpos, ypos);
         }
     }
 
     private void onMouseButton(long ignoredWindow, int button, int action, int mods) {
         MouseButton mouseButton = mouseButton(button);
+        boolean consumed = false;
         if (mouseButton != null) {
             Modifiers modifiers = modifiers(mods);
             if (action == GLFW.GLFW_PRESS) {
                 pressedButtons |= 1 << button;
-                input.pointerPressed(pointerX, pointerY, mouseButton, modifiers);
+                consumed = input.test(new PointerPressed(pointerX, pointerY, mouseButton, modifiers));
             } else if (action == GLFW.GLFW_RELEASE) {
                 pressedButtons &= ~(1 << button);
-                input.pointerReleased(pointerX, pointerY, mouseButton, modifiers);
+                consumed = input.test(new PointerReleased(pointerX, pointerY, mouseButton, modifiers));
             }
         }
-        if (previousMouseButton != null) {
+        if (!consumed && previousMouseButton != null) {
             previousMouseButton.invoke(ignoredWindow, button, action, mods);
         }
     }
 
     private void onScroll(long ignoredWindow, double xoffset, double yoffset) {
-        input.pointerScrolled(pointerX, pointerY, (float) xoffset, (float) yoffset);
-        if (previousScroll != null) {
+        boolean consumed = input.test(new PointerScrolled(pointerX, pointerY, (float) xoffset, (float) yoffset));
+        if (!consumed && previousScroll != null) {
             previousScroll.invoke(ignoredWindow, xoffset, yoffset);
         }
     }
@@ -276,21 +356,20 @@ public final class GlfwInput implements AutoCloseable {
     private void onKey(long ignoredWindow, int key, int scancode, int action, int mods) {
         Key mappedKey = key(key);
         Modifiers modifiers = modifiers(mods);
-        if (action == GLFW.GLFW_PRESS) {
-            input.keyPressed(mappedKey, modifiers, false);
-        } else if (action == GLFW.GLFW_REPEAT) {
-            input.keyPressed(mappedKey, modifiers, true);
+        boolean consumed = false;
+        if (action == GLFW.GLFW_PRESS || action == GLFW.GLFW_REPEAT) {
+            consumed = input.test(new KeyPressed(mappedKey, modifiers, action == GLFW.GLFW_REPEAT));
         } else if (action == GLFW.GLFW_RELEASE) {
-            input.keyReleased(mappedKey, modifiers);
+            consumed = input.test(new KeyReleased(mappedKey, modifiers));
         }
-        if (previousKey != null) {
+        if (!consumed && previousKey != null) {
             previousKey.invoke(ignoredWindow, key, scancode, action, mods);
         }
     }
 
     private void onChar(long ignoredWindow, int codepoint) {
-        input.charTyped(codepoint);
-        if (previousChar != null) {
+        boolean consumed = input.test(new CharTyped(codepoint));
+        if (!consumed && previousChar != null) {
             previousChar.invoke(ignoredWindow, codepoint);
         }
     }
@@ -299,19 +378,21 @@ public final class GlfwInput implements AutoCloseable {
         if (!focused) {
             pressedButtons = 0;
         }
-        input.focusChanged(focused);
+        input.test(new FocusChanged(focused));
         if (previousFocus != null) {
             previousFocus.invoke(ignoredWindow, focused);
         }
     }
 
     private void onCursorEnter(long ignoredWindow, boolean entered) {
-        readPointer();
-        if (entered) {
-            outsideDuringCapture = false;
-            input.pointerEntered(pointerX, pointerY);
-        } else {
-            input.pointerExited(pointerX, pointerY);
+        if (!relative) {
+            readPointer();
+            if (entered) {
+                outsideDuringCapture = false;
+                input.test(new PointerEntered(pointerX, pointerY));
+            } else {
+                input.test(new PointerExited(pointerX, pointerY));
+            }
         }
         if (previousCursorEnter != null) {
             previousCursorEnter.invoke(ignoredWindow, entered);
@@ -323,8 +404,10 @@ public final class GlfwInput implements AutoCloseable {
             DoubleBuffer xpos = stack.mallocDouble(1);
             DoubleBuffer ypos = stack.mallocDouble(1);
             GLFW.glfwGetCursorPos(window, xpos, ypos);
-            pointerX = (float) xpos.get(0);
-            pointerY = (float) ypos.get(0);
+            lastX = xpos.get(0);
+            lastY = ypos.get(0);
+            pointerX = (float) lastX;
+            pointerY = (float) lastY;
         }
     }
 

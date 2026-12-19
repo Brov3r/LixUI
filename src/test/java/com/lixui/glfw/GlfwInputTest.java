@@ -15,6 +15,11 @@ import com.lixui.input.event.PointerPressed;
 import com.lixui.input.event.PointerReleased;
 import com.lixui.input.event.PointerScrolled;
 import com.lixui.input.event.TextComposition;
+import com.lixui.geometry.Rect;
+import com.lixui.widget.Widget;
+import com.lixui.widget.WidgetManager;
+import com.lixui.widget.container.ScrollPanel;
+import com.lixui.widget.testsupport.TestBackend;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.glfw.GLFW;
@@ -33,6 +38,57 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class GlfwInputTest {
+    @Test
+    void filtersNativeWheelOverUiAndForwardsBothAxesOutside() {
+        Assumptions.assumeTrue(GLFW.glfwInit());
+        long window = 0;
+        double[] deltas = new double[2];
+        try (GLFWScrollCallback host = GLFWScrollCallback.create((w, x, y) -> {
+            deltas[0] += x;
+            deltas[1] += y;
+        }); WidgetManager ui = new WidgetManager(new InputState(), new TestBackend())) {
+            GLFW.glfwDefaultWindowHints();
+            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
+            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
+            window = GLFW.glfwCreateWindow(64, 64, "Wheel", 0, 0);
+            Assumptions.assumeTrue(window != 0);
+            GLFW.glfwSetScrollCallback(window, host);
+            ScrollPanel panel = new ScrollPanel();
+            panel.setBounds(new Rect(0, 0, 44, 44));
+            Widget content = new Widget() { };
+            content.setSize(200, 200);
+            panel.setContent(content);
+            ui.add(panel);
+            ui.layout();
+            try (GlfwInput adapter = GlfwInput.installFiltered(window, ui::processInput)) {
+                ui.processInput(new FocusChanged(true));
+                GLFWCursorPosCallback move = GLFW.glfwSetCursorPosCallback(window, null);
+                GLFW.glfwSetCursorPosCallback(window, move);
+                GLFWScrollCallback wheel = GLFW.glfwSetScrollCallback(window, null);
+                GLFW.glfwSetScrollCallback(window, wheel);
+                move.invoke(window, 10, 10);
+                wheel.invoke(window, 0.25, -0.5);
+                ui.update(1);
+                assertEquals(12, panel.scrollX());
+                assertEquals(24, panel.scrollY());
+                move.invoke(window, 56, 56);
+                wheel.invoke(window, -0.375, 0.125);
+                assertEquals(-0.375, deltas[0]);
+                assertEquals(0.125, deltas[1]);
+                adapter.setRelativePointer(true);
+                move.invoke(window, -10000, -10000);
+                wheel.invoke(window, 0.5, -0.5);
+                assertEquals(0.125, deltas[1]);
+            }
+            assertEquals(host.address(), GLFW.glfwSetScrollCallback(window, null).address());
+        } finally {
+            if (window != 0) {
+                GLFW.glfwDestroyWindow(window);
+            }
+            GLFW.glfwTerminate();
+        }
+    }
+
     @Test
     void copiesPreeditCodepointsAndRestoresTheHostCallback() {
         Assumptions.assumeTrue(GLFW.glfwInit(), "GLFW display unavailable.");

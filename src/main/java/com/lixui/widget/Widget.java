@@ -1662,6 +1662,33 @@ public abstract class Widget {
     }
 
     /**
+     * Reports whether this focused control accepts text and IME input.
+     *
+     * @return true to reserve text events for this control
+     */
+    protected boolean acceptsTextInput() {
+        return false;
+    }
+
+    /**
+     * Reports whether this focused control reserves even unhandled keyboard shortcuts.
+     *
+     * @return true to suppress host shortcuts
+     */
+    protected boolean reservesKeyboard() {
+        return acceptsTextInput();
+    }
+
+    /**
+     * Reports whether this top-level widget blocks host input while interactive.
+     *
+     * @return true for an active modal overlay
+     */
+    protected boolean blocksHostInput() {
+        return false;
+    }
+
+    /**
      * Cancels pending keyboard interactions when the host window loses focus.
      * The widget retains its logical focus.
      */

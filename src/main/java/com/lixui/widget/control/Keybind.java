@@ -428,6 +428,16 @@ public final class Keybind extends Panel {
     }
 
     /**
+     * Reserves keyboard shortcuts while waiting for a binding.
+     *
+     * @return true while capturing a key
+     */
+    @Override
+    protected boolean reservesKeyboard() {
+        return capturing;
+    }
+
+    /**
      * Cancels capture when the field loses focus without changing the binding.
      *
      * @param focused true when the field gained focus

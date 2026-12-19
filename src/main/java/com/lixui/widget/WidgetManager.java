@@ -64,6 +64,8 @@ public final class WidgetManager implements AutoCloseable {
     private List<Widget> widgetSnapshot = List.of();
     private final EnumMap<MouseButton, Widget> captures = new EnumMap<>(MouseButton.class);
     private final EnumMap<MouseButton, PressState> presses = new EnumMap<>(MouseButton.class);
+    private final EnumMap<MouseButton, Boolean> buttonOwners = new EnumMap<>(MouseButton.class);
+    private final EnumMap<Key, Boolean> keyOwners = new EnumMap<>(Key.class);
     private final TooltipOverlay tooltips = new TooltipOverlay();
     private Viewport appliedViewport;
     private Widget hovered;
@@ -523,6 +525,114 @@ public final class WidgetManager implements AutoCloseable {
     }
 
     /**
+     * Dispatches one event synchronously and tells the host whether to suppress its own handler.
+     * Use this for the entire input stream instead of also queueing the same events. Each release
+     * belongs to the side that received its press, even if a dialog closed or focus changed.
+     * Window focus and pointer enter/leave notifications are shared with the host.
+     *
+     * @param event input event in logical viewport units
+     * @return true if the host should skip this event
+     * @throws IllegalStateException if the manager is closed
+     * @throws NullPointerException if the event is null
+     */
+    public boolean processInput(InputEvent event) {
+        Objects.requireNonNull(event, "event");
+        ensureOpen();
+        pruneInteraction();
+        if (event instanceof FocusChanged || !windowFocused) {
+            dispatch(event);
+            return false;
+        }
+        boolean modal = hasModal();
+        if (event instanceof PointerPressed press) {
+            boolean owned = modal || finite(press.x(), press.y()) && blocksPointer(press.x(), press.y());
+            buttonOwners.put(press.button(), owned);
+            dispatch(event);
+            return owned;
+        }
+        if (event instanceof PointerReleased release) {
+            Boolean owner = buttonOwners.remove(release.button());
+            boolean owned = owner != null ? owner : modal || captures.containsKey(release.button());
+            dispatch(event);
+            return owned;
+        }
+        if (event instanceof KeyPressed press) {
+            Boolean previous = press.repeat() ? keyOwners.get(press.key()) : null;
+            if (previous != null) {
+                if (previous) {
+                    dispatch(event);
+                }
+                return previous;
+            }
+            boolean reserved = modal || keyboardReserved();
+            boolean owned = dispatch(event) || reserved;
+            keyOwners.put(press.key(), owned);
+            return owned;
+        }
+        if (event instanceof KeyReleased release) {
+            Boolean owner = keyOwners.remove(release.key());
+            if (Boolean.FALSE.equals(owner)) {
+                return false;
+            }
+            boolean reserved = owner != null || modal || keyboardReserved();
+            return dispatch(event) || reserved;
+        }
+        if (event instanceof CharTyped || event instanceof TextComposition) {
+            boolean reserved = modal || keyboardReserved();
+            return dispatch(event) || reserved;
+        }
+        if (event instanceof PointerScrolled) {
+            boolean reserved = modal || !captures.isEmpty() || buttonOwners.containsValue(true);
+            return dispatch(event) || reserved;
+        }
+        dispatch(event);
+        return event instanceof PointerMoved && (modal || wantsMouse());
+    }
+
+    /**
+     * Reports whether the UI owns pointer motion at the last dispatched position.
+     *
+     * @return true during a UI drag, over UI, or while a modal is open
+     */
+    public boolean wantsMouse() {
+        return !closed && windowFocused && (hasModal() || !captures.isEmpty()
+                || buttonOwners.containsValue(true) || !buttonOwners.containsValue(false) && hovered != null);
+    }
+
+    /**
+     * Reports whether the host should suspend general keyboard shortcuts.
+     * Individual navigation and activation keys can also be consumed by {@link #processInput(InputEvent)}.
+     *
+     * @return true during modal interaction, editing or shortcut capture
+     */
+    public boolean wantsKeyboard() {
+        return !closed && windowFocused && (hasModal() || keyboardReserved());
+    }
+
+    /**
+     * Reports whether the focused editor requests text or input method events.
+     *
+     * @return true for an interactive, writable text target in the active window
+     */
+    public boolean wantsTextInput() {
+        return !closed && windowFocused && focused != null && isInteractive(focused) && focused.acceptsTextInput();
+    }
+
+    private boolean keyboardReserved() {
+        return focused != null && isInteractive(focused) && focused.reservesKeyboard();
+    }
+
+    private boolean hasModal() {
+        for (int i = widgets.size() - 1; i >= 0; i--) {
+            Widget widget = widgets.get(i);
+            if (widget.blocksHostInput() && isInteractive(widget)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Lays out, draws every top-level widget and submits the completed list to the backend.
      * Widgets receive the current {@link #frame()} in their draw callbacks.
      *
@@ -856,9 +966,9 @@ public final class WidgetManager implements AutoCloseable {
         }
     }
 
-    private void dispatch(InputEvent event) {
+    private boolean dispatch(InputEvent event) {
         if (!windowFocused && !(event instanceof FocusChanged)) {
-            return;
+            return false;
         }
         switch (event) {
             case PointerMoved moved -> {
@@ -886,29 +996,31 @@ public final class WidgetManager implements AutoCloseable {
             case PointerReleased released -> pointerReleased(released);
             case PointerScrolled scrolled -> {
                 if (finite(scrolled.x(), scrolled.y()) && finite(scrolled.deltaX(), scrolled.deltaY())) {
-                    pointerScrolled(scrolled);
+                    return pointerScrolled(scrolled);
                 }
             }
             case KeyPressed pressed -> {
                 if (pressed.key() == Key.ESCAPE && context.activeDrag() != null) {
                     cancelActiveDrag();
-                    return;
+                    return true;
                 }
                 boolean consumed = focused != null && bubbleKeyPressed(pressed);
                 if (!consumed && pressed.key() == Key.TAB) {
                     focusNext(!pressed.modifiers().shift());
+                    return focused != null;
                 }
+                return consumed;
             }
             case KeyReleased released -> {
                 if (focused != null) {
-                    bubbleKeyReleased(released);
+                    return bubbleKeyReleased(released);
                 }
             }
             case CharTyped typed -> {
                 int code = typed.codepoint();
                 if (focused != null && Character.isValidCodePoint(code)
                         && (code < Character.MIN_SURROGATE || code > Character.MAX_SURROGATE)) {
-                    bubbleCharTyped(code);
+                    return bubbleCharTyped(code);
                 }
             }
             case TextComposition composition -> {
@@ -918,6 +1030,7 @@ public final class WidgetManager implements AutoCloseable {
             }
             case FocusChanged focus -> focusChanged(focus.focused());
         }
+        return false;
     }
 
     private static boolean finite(float x, float y) {
@@ -1077,7 +1190,7 @@ public final class WidgetManager implements AutoCloseable {
         }
     }
 
-    private void pointerScrolled(PointerScrolled scrolled) {
+    private boolean pointerScrolled(PointerScrolled scrolled) {
         if (windowFocused && !pointerExited) {
             pointerInside = true;
         }
@@ -1087,6 +1200,8 @@ public final class WidgetManager implements AutoCloseable {
         if (target != null) {
             bubblePointerScroll(target, scrolled);
         }
+        // An exhausted scroll range may bubble to another panel, never to the game.
+        return target != null;
     }
 
     private void updateDrag(float x, float y) {
@@ -1223,6 +1338,8 @@ public final class WidgetManager implements AutoCloseable {
     private void focusChanged(boolean focusedWindow) {
         windowFocused = focusedWindow;
         if (!focusedWindow) {
+            buttonOwners.clear();
+            keyOwners.clear();
             pointerInside = false;
             Throwable failure = null;
             if (focused != null) {
@@ -1446,6 +1563,10 @@ public final class WidgetManager implements AutoCloseable {
             Widget hit = widget.hitTest(x - widget.bounds().x(), y - widget.bounds().y());
             if (hit != null && isAttached(hit) && isInteractive(hit)) {
                 return hit;
+            }
+            // A modal can open between two callbacks, before its first viewport layout.
+            if (widget.blocksHostInput() && isAttached(widget) && isInteractive(widget)) {
+                return widget;
             }
         }
         return null;
