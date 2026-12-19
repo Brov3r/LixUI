@@ -49,6 +49,7 @@ import java.util.function.Consumer;
  */
 public final class UiContext implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(UiContext.class);
+    private static final int MAX_TASKS_PER_UPDATE = 1024;
 
     private final RenderManager renderer;
     private final UiPlatform platform;
@@ -197,7 +198,8 @@ public final class UiContext implements AutoCloseable {
 
     /**
      * Schedules a task to run on the render thread during the next manager update.
-     * Tasks posted while the queue is being drained run in the same update.
+     * Tasks posted while draining may run in the same update. After 1024 tasks, remaining
+     * work is deferred in FIFO order so a self-posting task cannot stall rendering.
      *
      * @param task task to run
      * @throws NullPointerException if {@code task} is null
@@ -215,7 +217,7 @@ public final class UiContext implements AutoCloseable {
             return;
         }
         Runnable task;
-        while ((task = tasks.poll()) != null) {
+        for (int count = 0; count < MAX_TASKS_PER_UPDATE && (task = tasks.poll()) != null; count++) {
             try {
                 task.run();
             } catch (RuntimeException exception) {

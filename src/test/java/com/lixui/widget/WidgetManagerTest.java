@@ -784,6 +784,106 @@ class WidgetManagerTest {
     }
 
     @Test
+    void losingFocusClearsCapturesEvenWhenExitFailsAndIgnoresBackgroundMouseButtons() {
+        Widget root = new Widget() {
+            /** Simulates an application callback that fails during focus loss. */
+            @Override
+            protected void onPointerExit() {
+                throw new IllegalStateException("exit");
+            }
+        };
+        root.setBounds(ROOT_BOUNDS);
+        try (WidgetManager manager = manager(new TestBackend(), root)) {
+            manager.handle(new PointerPressed(10, 10, MouseButton.LEFT, Modifiers.NONE));
+            assertThrows(IllegalStateException.class, () -> manager.handle(new FocusChanged(false)));
+            assertFalse(root.isPressed());
+            manager.handle(new PointerPressed(10, 10, MouseButton.LEFT, Modifiers.NONE));
+            assertFalse(root.isPressed());
+            manager.handle(new PointerReleased(10, 10, MouseButton.LEFT, Modifiers.NONE));
+            manager.handle(new FocusChanged(true));
+            manager.layout();
+            assertNull(manager.hovered());
+        }
+    }
+
+    @Test
+    void disablingAWidgetClearsEveryInteractionEvenWhenMultipleCallbacksFail() {
+        Widget root = new Widget() {
+            /** Simulates an exception when hover is cleared. */
+            @Override
+            protected void onPointerExit() {
+                throw new IllegalStateException("exit");
+            }
+
+            /**
+             * Fails when focus is released.
+             *
+             * @param focused whether this widget gained focus
+             */
+            @Override
+            protected void onFocusChanged(boolean focused) {
+                if (!focused) {
+                    throw new IllegalStateException("blur");
+                }
+            }
+        };
+        root.setBounds(ROOT_BOUNDS);
+        root.setFocusable(true);
+        try (WidgetManager manager = manager(new TestBackend(), root)) {
+            manager.handle(new PointerPressed(10, 10, MouseButton.LEFT, Modifiers.NONE));
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> root.setEnabled(false));
+            assertEquals("exit", error.getMessage());
+            assertEquals("blur", error.getSuppressed()[0].getMessage());
+            assertFalse(root.isPressed());
+            assertNull(manager.hovered());
+            assertNull(manager.focused());
+        }
+    }
+
+    @Test
+    void movingToTheOverlayDuringDrawingDoesNotDrawTwice() {
+        TestBackend backend = new TestBackend();
+        try (WidgetManager manager = new WidgetManager(new InputState(), backend)) {
+            manager.resize(VIEWPORT);
+            Widget widget = new Widget() {
+                /**
+                 * Changes layer during the draw callback.
+                 *
+                 * @param renderer active renderer
+                 * @param frame current timing
+                 */
+                @Override
+                protected void onDraw(RenderManager renderer, FrameInfo frame) {
+                    setAlwaysOnTop(true);
+                    renderer.rect(ROOT_BOUNDS, Color.WHITE);
+                }
+            };
+            widget.setBounds(ROOT_BOUNDS);
+            manager.add(widget);
+            manager.render();
+            assertEquals(1, backend.lastDrawList().commands().size());
+        }
+    }
+
+    @Test
+    void queuedWorkCannotStarveFramesOrAdvanceTimeRecursively() {
+        try (WidgetManager manager = new WidgetManager(new InputState(), new TestBackend())) {
+            List<Integer> order = new ArrayList<>();
+            for (int i = 0; i < 1200; i++) {
+                int index = i;
+                manager.context().post(() -> order.add(index));
+            }
+            manager.context().post(() -> assertThrows(IllegalStateException.class, () -> manager.update(1)));
+            manager.update(0);
+            assertTrue(order.size() > 0 && order.size() < 1200);
+            manager.update(0);
+            assertEquals(1200, order.size());
+            assertEquals(1199, order.getLast());
+            assertEquals(2, manager.frame().frameIndex());
+        }
+    }
+
+    @Test
     void focusLossClearsHoverAndCapturesButKeepsWidgetFocus() {
         TestBackend backend = new TestBackend();
         Probe root = new Probe("root", new ArrayList<>());

@@ -46,7 +46,7 @@ import java.util.Set;
  * widget is visually on top. Added widgets receive a shared {@link UiContext} and are detached
  * when removed or when the manager is closed. Instances are single-threaded and are intended to be
  * updated once per frame.
- * Window focus loss preserves widget focus but suppresses keyboard and text events until focus returns.
+ * Window focus loss preserves widget focus but suppresses input until focus returns.
  */
 public final class WidgetManager implements AutoCloseable {
     private static final float DRAG_THRESHOLD = 4;
@@ -58,6 +58,7 @@ public final class WidgetManager implements AutoCloseable {
     private final RenderManager renderer;
     private final UiContext context;
     private final List<Widget> widgets = new ArrayList<>();
+    private final List<Widget> overlays = new ArrayList<>();
     private final List<Widget> widgetView = Collections.unmodifiableList(widgets);
     private List<Widget> widgetSnapshot = List.of();
     private final EnumMap<MouseButton, Widget> captures = new EnumMap<>(MouseButton.class);
@@ -83,6 +84,9 @@ public final class WidgetManager implements AutoCloseable {
     private long focusRevision;
     private long hoverRevision;
     private boolean closed;
+    private boolean updating;
+    private boolean layingOut;
+    private boolean rendering;
 
     /**
      * Creates a manager for the supplied input queue and backend without clipboard or cursor
@@ -377,10 +381,22 @@ public final class WidgetManager implements AutoCloseable {
      * user cannot reach them anymore.
      * {@link #render()} calls this method automatically before drawing.
      *
-     * @throws IllegalStateException if the manager is closed
+     * @throws IllegalStateException if the manager is closed or a layout pass is already in progress
      */
     public void layout() {
         ensureOpen();
+        if (layingOut) {
+            throw new IllegalStateException("Recursive layout is not supported.");
+        }
+        layingOut = true;
+        try {
+            layoutWidgets();
+        } finally {
+            layingOut = false;
+        }
+    }
+
+    private void layoutWidgets() {
         Rect viewport = renderer.viewport();
         for (Widget widget : widgetSnapshot()) {
             if (widget.context() != context) {
@@ -447,16 +463,31 @@ public final class WidgetManager implements AutoCloseable {
      *
      * @param deltaSeconds elapsed time in seconds
      * @throws IllegalArgumentException if {@code deltaSeconds} is negative or non-finite
-     * @throws IllegalStateException if the manager is closed
+     * @throws IllegalStateException if the manager is closed or an update is already in progress
      */
     public void update(float deltaSeconds) {
         ensureOpen();
+        if (updating) {
+            throw new IllegalStateException("Recursive updates are not supported.");
+        }
+        updating = true;
+        try {
+            updateWidgets(deltaSeconds);
+        } finally {
+            updating = false;
+        }
+    }
+
+    private void updateWidgets(float deltaSeconds) {
         frame = new FrameInfo(deltaSeconds, frame.elapsedSeconds() + deltaSeconds, frame.frameIndex() + 1);
         eventTime = frame.elapsedSeconds();
         pruneInteraction();
         InputEvent event;
-        while ((event = input.poll()) != null) {
+        while (!closed && (event = input.poll()) != null) {
             dispatch(event);
+        }
+        if (closed) {
+            return;
         }
         context.updateAnimations(deltaSeconds);
         context.runTasks();
@@ -493,16 +524,38 @@ public final class WidgetManager implements AutoCloseable {
      * Widgets receive the current {@link #frame()} in their draw callbacks.
      *
      * @throws IllegalStateException if the viewport has not been set with
-     *                               {@link #resize(Viewport)} or the manager is closed
+     *                               {@link #resize(Viewport)}, the manager is closed or rendering is recursive
      */
     public void render() {
         ensureOpen();
-        pruneInteraction();
-        layout();
-        renderer.begin();
+        if (rendering) {
+            throw new IllegalStateException("Recursive rendering is not supported.");
+        }
+        rendering = true;
         try {
-            drawLayer(renderer, frame, false);
-            drawLayer(renderer, frame, true);
+            pruneInteraction();
+            layout();
+            ensureOpen();
+            renderer.begin();
+        } catch (RuntimeException | Error exception) {
+            rendering = false;
+            throw exception;
+        }
+        try {
+            for (Widget widget : widgetSnapshot()) {
+                if (widget.context() == context && widget.parent() == null) {
+                    if (widget.isAlwaysOnTop()) {
+                        overlays.add(widget);
+                    } else {
+                        widget.draw(renderer, frame);
+                    }
+                }
+            }
+            for (Widget overlay : overlays) {
+                if (overlay.context() == context && overlay.parent() == null) {
+                    overlay.draw(renderer, frame);
+                }
+            }
             if (tooltipsEnabled) {
                 tooltips.draw(renderer, frame, pointerX, pointerY);
             }
@@ -510,6 +563,9 @@ public final class WidgetManager implements AutoCloseable {
         } catch (RuntimeException | Error exception) {
             renderer.abort();
             throw exception;
+        } finally {
+            overlays.clear();
+            rendering = false;
         }
     }
 
@@ -672,7 +728,9 @@ public final class WidgetManager implements AutoCloseable {
         if (widget != null) {
             widget.setFocused(true);
             widget.onFocusChanged(true);
-            raiseIfEnabled(widget);
+            if (focused == widget) {
+                raiseIfEnabled(widget);
+            }
         }
     }
 
@@ -796,8 +854,7 @@ public final class WidgetManager implements AutoCloseable {
     }
 
     private void dispatch(InputEvent event) {
-        if (!windowFocused && (event instanceof KeyPressed || event instanceof KeyReleased
-                || event instanceof CharTyped)) {
+        if (!windowFocused && !(event instanceof FocusChanged)) {
             return;
         }
         switch (event) {
@@ -855,6 +912,12 @@ public final class WidgetManager implements AutoCloseable {
             pointerInside = true;
         }
         Widget target = updateHover();
+        if (captures.isEmpty()) {
+            if (target != null) {
+                bubblePointerMove(target, x, y, null);
+            }
+            return;
+        }
         Set<Widget> delivered = UiContext.identitySet();
         if (target != null) {
             bubblePointerMove(target, x, y, delivered);
@@ -1050,6 +1113,9 @@ public final class WidgetManager implements AutoCloseable {
     }
 
     private void updatePresses() {
+        if (presses.isEmpty()) {
+            return;
+        }
         for (MouseButton button : List.copyOf(presses.keySet())) {
             PressState state = presses.get(button);
             if (state == null || captures.get(button) != state.target
@@ -1088,8 +1154,20 @@ public final class WidgetManager implements AutoCloseable {
         windowFocused = focusedWindow;
         if (!focusedWindow) {
             pointerInside = false;
-            clearHover();
-            clearCaptures();
+            Throwable failure = null;
+            try {
+                clearHover();
+            } catch (RuntimeException | Error exception) {
+                failure = exception;
+            }
+            try {
+                clearCaptures();
+            } catch (RuntimeException | Error exception) {
+                failure = Widget.recordFailure(failure, exception);
+            }
+            if (failure != null) {
+                Widget.rethrowFailure(failure);
+            }
         }
     }
 
@@ -1276,27 +1354,20 @@ public final class WidgetManager implements AutoCloseable {
         boolean handle(Widget widget);
     }
 
-    private void drawLayer(RenderManager renderer, FrameInfo frame, boolean alwaysOnTop) {
-        for (Widget widget : widgetSnapshot()) {
-            if (widget.isAlwaysOnTop() == alwaysOnTop && widget.context() == context) {
-                widget.draw(renderer, frame);
-            }
-        }
-    }
-
     private Widget hitTest(float x, float y) {
         Widget hit = hitTestLayer(x, y, true);
         return hit != null ? hit : hitTestLayer(x, y, false);
     }
 
     private Widget hitTestLayer(float x, float y, boolean alwaysOnTop) {
-        for (int index = widgets.size() - 1; index >= 0; index--) {
-            Widget widget = widgets.get(index);
-            if (widget.isAlwaysOnTop() != alwaysOnTop) {
+        List<Widget> snapshot = widgetSnapshot();
+        for (int index = snapshot.size() - 1; index >= 0; index--) {
+            Widget widget = snapshot.get(index);
+            if (widget.context() != context || widget.parent() != null || widget.isAlwaysOnTop() != alwaysOnTop) {
                 continue;
             }
             Widget hit = widget.hitTest(x - widget.bounds().x(), y - widget.bounds().y());
-            if (hit != null) {
+            if (hit != null && isAttached(hit) && isInteractive(hit)) {
                 return hit;
             }
         }
@@ -1304,25 +1375,52 @@ public final class WidgetManager implements AutoCloseable {
     }
 
     void pruneInteraction() {
+        Throwable failure = null;
         DragSession session = context.activeDrag();
         if (session != null && (!isAttached(session.source())
                 || !isInteractive(session.source()))) {
-            context.cancelDrag();
+            try {
+                context.cancelDrag();
+            } catch (RuntimeException | Error exception) {
+                failure = exception;
+            }
         }
         if (lastClickTarget != null && (!isAttached(lastClickTarget) || !isInteractive(lastClickTarget))) {
             resetClickSequence();
         }
         if (hovered != null && (!isAttached(hovered) || !isInteractive(hovered))) {
-            clearHover();
+            try {
+                clearHover();
+            } catch (RuntimeException | Error exception) {
+                failure = Widget.recordFailure(failure, exception);
+            }
         }
         if (focused != null && (!isAttached(focused) || !isInteractive(focused)
                 || !focused.isFocusable())) {
-            focus(null);
+            try {
+                focus(null);
+            } catch (RuntimeException | Error exception) {
+                failure = Widget.recordFailure(failure, exception);
+            }
         }
-        if (captures.isEmpty()) {
+        try {
+            if (!captures.isEmpty()) {
+                pruneCaptures();
+            }
+        } catch (RuntimeException | Error exception) {
+            failure = Widget.recordFailure(failure, exception);
+        }
+        try {
             refreshCursor();
-            return;
+        } catch (RuntimeException | Error exception) {
+            failure = Widget.recordFailure(failure, exception);
         }
+        if (failure != null) {
+            Widget.rethrowFailure(failure);
+        }
+    }
+
+    private void pruneCaptures() {
         Map<MouseButton, Widget> cancelled = null;
         Iterator<Map.Entry<MouseButton, Widget>> iterator = captures.entrySet().iterator();
         while (iterator.hasNext()) {
@@ -1337,7 +1435,6 @@ public final class WidgetManager implements AutoCloseable {
             }
         }
         if (cancelled == null) {
-            refreshCursor();
             return;
         }
         for (Widget widget : cancelled.values()) {
@@ -1350,11 +1447,6 @@ public final class WidgetManager implements AutoCloseable {
             } catch (RuntimeException | Error exception) {
                 failure = Widget.recordFailure(failure, exception);
             }
-        }
-        try {
-            refreshCursor();
-        } catch (RuntimeException | Error exception) {
-            failure = Widget.recordFailure(failure, exception);
         }
         if (failure != null) {
             Widget.rethrowFailure(failure);
