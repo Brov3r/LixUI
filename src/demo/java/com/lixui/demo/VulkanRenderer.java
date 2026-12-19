@@ -49,11 +49,14 @@ import org.lwjgl.vulkan.VkSubpassDescription;
 import org.lwjgl.vulkan.VkSurfaceCapabilitiesKHR;
 import org.lwjgl.vulkan.VkSurfaceFormatKHR;
 import org.lwjgl.vulkan.VkSwapchainCreateInfoKHR;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 
 final class VulkanRenderer implements AutoCloseable {
+    private static final Logger LOGGER = LoggerFactory.getLogger(VulkanRenderer.class);
     private static final int SAMPLE_COUNT = VK10.VK_SAMPLE_COUNT_4_BIT;
 
     private final long window;
@@ -78,9 +81,11 @@ final class VulkanRenderer implements AutoCloseable {
     private long depthStencilView;
     private long commandPool;
     private VkCommandBuffer[] commandBuffers;
-    private long imageAvailable;
+    private final VulkanOptions options;
+    private final long[] imageAvailable;
     private long[] renderFinished;
-    private long frameFence;
+    private final long[] frameFences;
+    private int slot;
     private VulkanBackend backend;
     private VulkanLayer layer;
     private DemoWidgetScene scene;
@@ -94,10 +99,17 @@ final class VulkanRenderer implements AutoCloseable {
     private long timestampPool;
     private long timestampMask;
     private double timestampPeriod;
-    private int pendingTimestamp = -1;
+    private final int[] pendingTimestamps = {-1, -1};
 
     VulkanRenderer(long window, InputState input, UiPlatform platform) {
+        this(window, input, platform, VulkanOptions.DEFAULT);
+    }
+
+    VulkanRenderer(long window, InputState input, UiPlatform platform, VulkanOptions options) {
         this.window = window;
+        this.options = options;
+        imageAvailable = new long[options.slots()];
+        frameFences = new long[options.slots()];
         try {
             if (!GLFWVulkan.glfwVulkanSupported()) {
                 throw new IllegalStateException("A Vulkan-capable driver and Vulkan loader are required.");
@@ -114,7 +126,9 @@ final class VulkanRenderer implements AutoCloseable {
             chooseSurfaceFormat();
             depthStencilFormat = chooseDepthStencilFormat();
             createRenderPass();
-            layer = new VulkanLayer(physicalDevice, device, queue, queueFamily, renderPass, SAMPLE_COUNT);
+            layer = new VulkanLayer(physicalDevice, device, queue, queueFamily, renderPass, SAMPLE_COUNT,
+                    options.samples());
+            LOGGER.info("UI samples={} (requested {})", layer.samples(), options.samples());
             backend = layer.backend();
             scene = new DemoWidgetScene(input, layer, platform);
             createFrameSynchronization();
@@ -144,7 +158,7 @@ final class VulkanRenderer implements AutoCloseable {
             timestampPeriod = properties.limits().timestampPeriod();
             LongBuffer pool = stack.mallocLong(1);
             VkQueryPoolCreateInfo info = VkQueryPoolCreateInfo.calloc(stack).sType$Default()
-                    .queryType(VK10.VK_QUERY_TYPE_TIMESTAMP).queryCount(2);
+                    .queryType(VK10.VK_QUERY_TYPE_TIMESTAMP).queryCount(2 * options.slots());
             check(VK10.vkCreateQueryPool(device, info, null, pool), "Create GPU timestamp pool");
             timestampPool = pool.get(0);
             timings = samples;
@@ -152,21 +166,23 @@ final class VulkanRenderer implements AutoCloseable {
     }
 
     void finishTimings() {
-        if (pendingTimestamp >= 0) {
-            check(VK10.vkWaitForFences(device, frameFence, true, -1L), "Wait for final timestamps");
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                readTimings(stack);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            for (int i = 0; i < frameFences.length; i++) {
+                if (pendingTimestamps[i] >= 0) {
+                    check(VK10.vkWaitForFences(device, frameFences[i], true, -1L), "Wait for final timestamps");
+                    readTimings(stack, i);
+                }
             }
         }
     }
 
-    private void readTimings(MemoryStack stack) {
+    private void readTimings(MemoryStack stack, int index) {
         LongBuffer ticks = stack.mallocLong(2);
-        check(VK10.vkGetQueryPoolResults(device, timestampPool, 0, 2, ticks, Long.BYTES,
+        check(VK10.vkGetQueryPoolResults(device, timestampPool, index * 2, 2, ticks, Long.BYTES,
                 VK10.VK_QUERY_RESULT_64_BIT), "Read GPU timestamps");
         long elapsed = (ticks.get(1) - ticks.get(0)) & timestampMask;
-        timings.gpu(pendingTimestamp, Math.round(elapsed * timestampPeriod));
-        pendingTimestamp = -1;
+        timings.gpu(pendingTimestamps[index], Math.round(elapsed * timestampPeriod));
+        pendingTimestamps[index] = -1;
     }
 
     boolean render() {
@@ -195,22 +211,20 @@ final class VulkanRenderer implements AutoCloseable {
                     : (now - previousFrameNanos) / 1_000_000_000f;
             previousFrameNanos = now;
             int sample = timings == null ? -1 : timings.index();
+            long frameFence = frameFences[slot];
             long start = sample < 0 ? 0 : System.nanoTime();
             check(VK10.vkWaitForFences(device, frameFence, true, -1L), "Wait for frame");
             if (sample >= 0) {
                 timings.waited(System.nanoTime() - start);
             }
-            if (pendingTimestamp >= 0) {
-                readTimings(stack);
+            if (pendingTimestamps[slot] >= 0) {
+                readTimings(stack, slot);
             }
-            scene.resize(new Viewport(framebufferWidth, framebufferHeight,
-                    logicalWidth, logicalHeight));
-            scene.update(deltaSeconds);
 
             IntBuffer imageIndex = stack.mallocInt(1);
             start = sample < 0 ? 0 : System.nanoTime();
             int acquired = KHRSwapchain.vkAcquireNextImageKHR(
-                    device, swapchain, -1L, imageAvailable, VK10.VK_NULL_HANDLE, imageIndex);
+                    device, swapchain, -1L, imageAvailable[slot], VK10.VK_NULL_HANDLE, imageIndex);
             if (sample >= 0) {
                 timings.acquired(System.nanoTime() - start);
             }
@@ -223,20 +237,24 @@ final class VulkanRenderer implements AutoCloseable {
             }
 
             int index = imageIndex.get(0);
-            recordCommandBuffer(commandBuffers[index], framebuffers[index]);
+            backend.selectFrameSlot(slot);
+            scene.resize(new Viewport(framebufferWidth, framebufferHeight, logicalWidth, logicalHeight));
+            scene.update(deltaSeconds);
+            recordCommandBuffer(commandBuffers[slot], framebuffers[index]);
 
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                     .sType$Default()
                     .waitSemaphoreCount(1)
-                    .pWaitSemaphores(stack.longs(imageAvailable))
+                    .pWaitSemaphores(stack.longs(imageAvailable[slot]))
                     .pWaitDstStageMask(stack.ints(VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
-                    .pCommandBuffers(stack.pointers(commandBuffers[index].address()))
+                    .pCommandBuffers(stack.pointers(commandBuffers[slot].address()))
                     .pSignalSemaphores(stack.longs(renderFinished[index]));
 
             // Reset only after acquisition succeeds, otherwise an out-of-date swapchain would leave it unsignaled.
             check(VK10.vkResetFences(device, frameFence), "Reset frame fence");
             check(VK10.vkQueueSubmit(queue, submit, frameFence), "Submit frame commands");
-            pendingTimestamp = sample;
+            pendingTimestamps[slot] = sample;
+            slot = (slot + 1) % frameFences.length;
 
             VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack)
                     .sType$Default()
@@ -299,11 +317,13 @@ final class VulkanRenderer implements AutoCloseable {
                 VK10.vkDestroyRenderPass(device, renderPass, null);
                 renderPass = VK10.VK_NULL_HANDLE;
             }
-            if (frameFence != VK10.VK_NULL_HANDLE) {
-                VK10.vkDestroyFence(device, frameFence, null);
-            }
-            if (imageAvailable != VK10.VK_NULL_HANDLE) {
-                VK10.vkDestroySemaphore(device, imageAvailable, null);
+            for (int i = 0; i < frameFences.length; i++) {
+                if (frameFences[i] != VK10.VK_NULL_HANDLE) {
+                    VK10.vkDestroyFence(device, frameFences[i], null);
+                }
+                if (imageAvailable[i] != VK10.VK_NULL_HANDLE) {
+                    VK10.vkDestroySemaphore(device, imageAvailable[i], null);
+                }
             }
             VK10.vkDestroyDevice(device, null);
             device = null;
@@ -579,10 +599,13 @@ final class VulkanRenderer implements AutoCloseable {
                     .srcSubpass(VK10.VK_SUBPASS_EXTERNAL)
                     .dstSubpass(0)
                     .srcStageMask(VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-                            | VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
+                            | VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                            | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
                     .dstStageMask(VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-                            | VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
-                    .srcAccessMask(0)
+                            | VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                            | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+                    .srcAccessMask(VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                            | VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
                     .dstAccessMask(VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                             | VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
@@ -601,13 +624,15 @@ final class VulkanRenderer implements AutoCloseable {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             LongBuffer result = stack.mallocLong(1);
             VkSemaphoreCreateInfo semaphore = VkSemaphoreCreateInfo.calloc(stack).sType$Default();
-            check(VK10.vkCreateSemaphore(device, semaphore, null, result), "Create acquisition semaphore");
-            imageAvailable = result.get(0);
             VkFenceCreateInfo fence = VkFenceCreateInfo.calloc(stack)
                     .sType$Default()
                     .flags(VK10.VK_FENCE_CREATE_SIGNALED_BIT);
-            check(VK10.vkCreateFence(device, fence, null, result), "Create frame fence");
-            frameFence = result.get(0);
+            for (int i = 0; i < frameFences.length; i++) {
+                check(VK10.vkCreateSemaphore(device, semaphore, null, result), "Create acquisition semaphore");
+                imageAvailable[i] = result.get(0);
+                check(VK10.vkCreateFence(device, fence, null, result), "Create frame fence");
+                frameFences[i] = result.get(0);
+            }
         }
     }
 
@@ -638,6 +663,15 @@ final class VulkanRenderer implements AutoCloseable {
                 return false;
             }
 
+            IntBuffer count = stack.mallocInt(1);
+            check(KHRSurface.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, count, null),
+                    "Count presentation modes");
+            IntBuffer modes = stack.mallocInt(count.get(0));
+            check(KHRSurface.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, count, modes),
+                    "Query presentation modes");
+            VulkanOptions.Present mode = options.supported(modes.limit(count.get(0)));
+            LOGGER.info("Vulkan present={} (requested {}), frames in flight={}",
+                    mode, options.present(), options.slots());
             int imageCount = capabilities.minImageCount() + 1;
             if (capabilities.maxImageCount() > 0) {
                 imageCount = Math.min(imageCount, capabilities.maxImageCount());
@@ -660,7 +694,7 @@ final class VulkanRenderer implements AutoCloseable {
                     .imageSharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
                     .preTransform(capabilities.currentTransform())
                     .compositeAlpha(Integer.lowestOneBit(capabilities.supportedCompositeAlpha()))
-                    .presentMode(KHRSurface.VK_PRESENT_MODE_FIFO_KHR)
+                    .presentMode(mode.value())
                     .clipped(true);
             info.imageExtent().set(extentWidth, extentHeight);
             LongBuffer result = stack.mallocLong(1);
@@ -832,7 +866,7 @@ final class VulkanRenderer implements AutoCloseable {
     private void createCommands(int imageCount) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             LongBuffer result = stack.mallocLong(1);
-            // Image command buffers are re-recorded every frame, so their implicit reset is required.
+            // Each slot has a fence guarding reuse of its command buffer.
             VkCommandPoolCreateInfo pool = VkCommandPoolCreateInfo.calloc(stack)
                     .sType$Default()
                     .queueFamilyIndex(queueFamily)
@@ -844,14 +878,16 @@ final class VulkanRenderer implements AutoCloseable {
                     .sType$Default()
                     .commandPool(commandPool)
                     .level(VK10.VK_COMMAND_BUFFER_LEVEL_PRIMARY)
-                    .commandBufferCount(imageCount);
-            PointerBuffer commands = stack.mallocPointer(imageCount);
+                    .commandBufferCount(options.slots());
+            PointerBuffer commands = stack.mallocPointer(options.slots());
             check(VK10.vkAllocateCommandBuffers(device, allocate, commands), "Allocate command buffers");
-            commandBuffers = new VkCommandBuffer[imageCount];
+            commandBuffers = new VkCommandBuffer[options.slots()];
+            for (int i = 0; i < commandBuffers.length; i++) {
+                commandBuffers[i] = new VkCommandBuffer(commands.get(i), device);
+            }
             renderFinished = new long[imageCount];
             VkSemaphoreCreateInfo semaphore = VkSemaphoreCreateInfo.calloc(stack).sType$Default();
             for (int i = 0; i < imageCount; i++) {
-                commandBuffers[i] = new VkCommandBuffer(commands.get(i), device);
                 // Acquisition of this image guarantees its previous presentation wait has completed.
                 check(VK10.vkCreateSemaphore(device, semaphore, null, result), "Create presentation semaphore");
                 renderFinished[i] = result.get(0);
@@ -865,8 +901,8 @@ final class VulkanRenderer implements AutoCloseable {
             check(VK10.vkBeginCommandBuffer(command, begin), "Begin command buffer");
 
             if (timings != null) {
-                VK10.vkCmdResetQueryPool(command, timestampPool, 0, 2);
-                VK10.vkCmdWriteTimestamp(command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestampPool, 0);
+                VK10.vkCmdResetQueryPool(command, timestampPool, slot * 2, 2);
+                VK10.vkCmdWriteTimestamp(command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestampPool, slot * 2);
             }
             layer.beginFrame(command);
             try {
@@ -901,7 +937,8 @@ final class VulkanRenderer implements AutoCloseable {
             layer.composite(command);
             VK10.vkCmdEndRenderPass(command);
             if (timings != null) {
-                VK10.vkCmdWriteTimestamp(command, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestampPool, 1);
+                VK10.vkCmdWriteTimestamp(command, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                        timestampPool, slot * 2 + 1);
             }
             check(VK10.vkEndCommandBuffer(command), "End command buffer");
         }

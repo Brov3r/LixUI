@@ -82,8 +82,8 @@ import java.util.Set;
  * The caller owns the render pass, framebuffers and command buffers: it must begin a render pass,
  * call {@link #beginFrame(VkCommandBuffer)}, {@link #draw(DrawList)} and {@link #endFrame()},
  * then end the render pass. Commands sharing a clip rectangle and texture are batched into one draw call.
- * The vertex buffer is host-visible and overwritten by each draw, so the caller must not record a
- * frame while a previous submission still uses the backend.
+ * The vertex buffer is host-visible and overwritten by each draw. Wait for the previous submission
+ * or use {@link #selectFrameSlot(int)} for two frames in flight on one queue.
  * Use {@link VulkanLayer} for a private UI color/stencil pass followed by host-frame composition.
  * SPIR-V binaries are generated from the adjacent GLSL sources, for example:
  * {@code glslc --target-env=vulkan1.0 rounded_rect.vert -o rounded_rect.vert.spv}.
@@ -112,11 +112,9 @@ public final class VulkanBackend implements RenderBackend {
     private long maskDecrementPipeline;
     private long uploadCommandPool;
     private VulkanTexture whiteTexture;
-    private long vertexBuffer;
-    private long vertexMemory;
-    private ByteBuffer mappedMemory;
-    private FloatBuffer mappedVertices;
-    private int vertexCapacity;
+    private final FrameSlot[] slots = {new FrameSlot(), new FrameSlot()};
+    private FrameSlot slot = slots[0];
+    private boolean pipelined;
     private VkCommandBuffer commandBuffer;
     private Viewport viewport;
     private int drawCallCount;
@@ -209,6 +207,35 @@ public final class VulkanBackend implements RenderBackend {
     @Override
     public void resize(Viewport viewport) {
         this.viewport = Objects.requireNonNull(viewport, "viewport");
+    }
+
+    /**
+     * Selects independent mapped vertex storage and releases textures retired by a completed frame.
+     * Call after waiting for the corresponding fence and before updating the UI. Each selection
+     * must be followed by a submission on the same graphics queue before selecting another slot.
+     * Wait for all slots before resizing attachments, freeing wrapped host images or closing.
+     *
+     * @param index frame slot, zero or one
+     * @throws IllegalArgumentException if the slot is out of range
+     * @throws IllegalStateException if a frame is being recorded
+     */
+    public void selectFrameSlot(int index) {
+        if (index < 0 || index >= slots.length) {
+            throw new IllegalArgumentException("Expected frame slot zero or one.");
+        }
+        if (commandBuffer != null) {
+            throw new IllegalStateException("Cannot switch slots while recording.");
+        }
+        pipelined = true;
+        slot = slots[index];
+        releaseRetired();
+    }
+
+    private void releaseRetired() {
+        for (VulkanTexture texture : slot.retired) {
+            releaseTexture(texture);
+        }
+        slot.retired.clear();
     }
 
     /**
@@ -470,6 +497,14 @@ public final class VulkanBackend implements RenderBackend {
         if (whiteTexture == vulkanTexture) {
             whiteTexture = null;
         }
+        if (pipelined) {
+            slot.retired.add(vulkanTexture);
+        } else {
+            releaseTexture(vulkanTexture);
+        }
+    }
+
+    private void releaseTexture(VulkanTexture vulkanTexture) {
         freeDescriptorSet(vulkanTexture.descriptorSet());
         if (vulkanTexture.owned()) {
             destroyTextureResources(vulkanTexture.image(), vulkanTexture.imageView(), vulkanTexture.memory());
@@ -510,7 +545,7 @@ public final class VulkanBackend implements RenderBackend {
         }
 
         ensureVertexCapacity(vertexFloats);
-        DrawBatch.collect(commands, viewport, whiteTexture, this::sampledTexture, mappedVertices, batches);
+        DrawBatch.collect(commands, viewport, whiteTexture, this::sampledTexture, slot.vertices, batches);
         if (batches.isEmpty()) {
             return;
         }
@@ -529,7 +564,7 @@ public final class VulkanBackend implements RenderBackend {
 
             FloatBuffer constants = stack.mallocFloat(PUSH_CONSTANT_FLOATS);
 
-            LongBuffer buffers = stack.longs(vertexBuffer);
+            LongBuffer buffers = stack.longs(slot.buffer);
             LongBuffer offsets = stack.longs(0);
             VK10.vkCmdBindVertexBuffers(commandBuffer, 0, buffers, offsets);
 
@@ -624,13 +659,14 @@ public final class VulkanBackend implements RenderBackend {
         List<VulkanTexture> ownedTextures = new ArrayList<>(textures);
         textures.clear();
         for (VulkanTexture texture : ownedTextures) {
-            freeDescriptorSet(texture.descriptorSet());
-            if (texture.owned()) {
-                destroyTextureResources(texture.image(), texture.imageView(), texture.memory());
-            }
+            releaseTexture(texture);
         }
         whiteTexture = null;
-        destroyVertexBuffer();
+        for (FrameSlot current : slots) {
+            slot = current;
+            releaseRetired();
+            destroyVertexBuffer();
+        }
         for (long cachedSampler : samplers.values()) {
             VK10.vkDestroySampler(device, cachedSampler, null);
         }
@@ -1259,11 +1295,11 @@ public final class VulkanBackend implements RenderBackend {
 
     private void ensureVertexCapacity(int floats) {
         int bytes = Math.multiplyExact(floats, Float.BYTES);
-        if (bytes <= vertexCapacity) {
+        if (bytes <= slot.capacity) {
             return;
         }
 
-        int size = Math.max(bytes, Math.clamp(2L * vertexCapacity, INITIAL_VERTEX_BYTES, Integer.MAX_VALUE));
+        int size = Math.max(bytes, Math.clamp(2L * slot.capacity, INITIAL_VERTEX_BYTES, Integer.MAX_VALUE));
         destroyVertexBuffer();
         try {
             try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -1274,10 +1310,10 @@ public final class VulkanBackend implements RenderBackend {
                         .sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE);
                 LongBuffer result = stack.mallocLong(1);
                 check(VK10.vkCreateBuffer(device, bufferInfo, null, result), "Create vertex buffer");
-                vertexBuffer = result.get(0);
+                slot.buffer = result.get(0);
 
                 VkMemoryRequirements requirements = VkMemoryRequirements.malloc(stack);
-                VK10.vkGetBufferMemoryRequirements(device, vertexBuffer, requirements);
+                VK10.vkGetBufferMemoryRequirements(device, slot.buffer, requirements);
                 VkMemoryAllocateInfo allocateInfo = VkMemoryAllocateInfo.calloc(stack)
                         .sType$Default()
                         .allocationSize(requirements.size())
@@ -1285,15 +1321,14 @@ public final class VulkanBackend implements RenderBackend {
                                 VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                                         | VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
                 check(VK10.vkAllocateMemory(device, allocateInfo, null, result), "Allocate vertex memory");
-                vertexMemory = result.get(0);
-                check(VK10.vkBindBufferMemory(device, vertexBuffer, vertexMemory, 0), "Bind vertex memory");
+                slot.memory = result.get(0);
+                check(VK10.vkBindBufferMemory(device, slot.buffer, slot.memory, 0), "Bind vertex memory");
 
                 PointerBuffer mapped = stack.mallocPointer(1);
-                check(VK10.vkMapMemory(device, vertexMemory, 0, VK10.VK_WHOLE_SIZE, 0, mapped),
+                check(VK10.vkMapMemory(device, slot.memory, 0, VK10.VK_WHOLE_SIZE, 0, mapped),
                         "Map vertex memory");
-                mappedMemory = MemoryUtil.memByteBuffer(mapped.get(0), size);
-                mappedVertices = mappedMemory.asFloatBuffer();
-                vertexCapacity = size;
+                slot.vertices = MemoryUtil.memFloatBuffer(mapped.get(0), size / Float.BYTES);
+                slot.capacity = size;
             }
         } catch (RuntimeException | Error exception) {
             destroyVertexBuffer();
@@ -1324,21 +1359,28 @@ public final class VulkanBackend implements RenderBackend {
         return true;
     }
 
+    private static final class FrameSlot {
+        private final List<VulkanTexture> retired = new ArrayList<>();
+        private long buffer;
+        private long memory;
+        private FloatBuffer vertices;
+        private int capacity;
+    }
+
     private void destroyVertexBuffer() {
-        if (mappedMemory != null) {
-            VK10.vkUnmapMemory(device, vertexMemory);
-            mappedMemory = null;
-            mappedVertices = null;
+        if (slot.vertices != null) {
+            VK10.vkUnmapMemory(device, slot.memory);
+            slot.vertices = null;
         }
-        if (vertexBuffer != VK10.VK_NULL_HANDLE) {
-            VK10.vkDestroyBuffer(device, vertexBuffer, null);
-            vertexBuffer = VK10.VK_NULL_HANDLE;
+        if (slot.buffer != VK10.VK_NULL_HANDLE) {
+            VK10.vkDestroyBuffer(device, slot.buffer, null);
+            slot.buffer = VK10.VK_NULL_HANDLE;
         }
-        if (vertexMemory != VK10.VK_NULL_HANDLE) {
-            VK10.vkFreeMemory(device, vertexMemory, null);
-            vertexMemory = VK10.VK_NULL_HANDLE;
+        if (slot.memory != VK10.VK_NULL_HANDLE) {
+            VK10.vkFreeMemory(device, slot.memory, null);
+            slot.memory = VK10.VK_NULL_HANDLE;
         }
-        vertexCapacity = 0;
+        slot.capacity = 0;
     }
 
     private VulkanTexture sampledTexture(Texture texture) {

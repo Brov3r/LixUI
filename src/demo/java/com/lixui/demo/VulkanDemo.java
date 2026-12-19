@@ -17,6 +17,7 @@ public final class VulkanDemo {
      * Runs the Vulkan demo until its window is closed.
      * Accepts an optional {@code --placement=left|right} argument to occupy half of the monitor.
      * Use {@code --stress} to add the interactive stress panels.
+     * Select {@code --present=fifo|mailbox|immediate} and {@code --in-flight=1|2} for presentation.
      *
      * @param args command-line arguments
      * @throws IllegalStateException if window initialization or a Vulkan operation fails
@@ -28,7 +29,8 @@ public final class VulkanDemo {
         try (DemoWindow window = new DemoWindow("LixUI Demo - Vulkan", GLFW.GLFW_NO_API, placement);
                 DemoInput inputAdapter = new DemoInput(window.handle(), input);
                 GlfwPlatform platform = GlfwPlatform.install(window.handle());
-                VulkanRenderer renderer = new VulkanRenderer(window.handle(), input, platform)) {
+                VulkanRenderer renderer = new VulkanRenderer(window.handle(), input, platform,
+                        VulkanOptions.parse(args))) {
             if (Arrays.asList(args).contains("--stress")) {
                 renderer.scene().enableInteractiveStress();
             }

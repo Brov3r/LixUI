@@ -35,8 +35,9 @@ import java.util.Objects;
  * Record {@link #beginFrame(VkCommandBuffer)}, UI drawing, and {@link #endFrame()} outside the host
  * pass, then call {@link #composite(VkCommandBuffer)} in subpass zero of the compatible host pass.
  * Composition blends premultiplied alpha and never tests or writes host depth/stencil.
- * The caller must wait for previous submissions using this instance before updating, recording,
- * resizing, releasing textures, or closing it. Use one instance per concurrent frame slot.
+ * Wait for previous submissions before updating and recording, or use
+ * {@link VulkanBackend#selectFrameSlot(int)} on the layer backend with one ordered graphics queue.
+ * Wait for all submissions before resizing, freeing external images or closing the layer.
  * Command-buffer state is explicit: record composition last or rebind host state afterwards.
  */
 public final class VulkanLayer implements RenderBackend {
@@ -385,11 +386,15 @@ public final class VulkanLayer implements RenderBackend {
             }
             VkSubpassDependency.Buffer dependencies = VkSubpassDependency.calloc(2, stack);
             dependencies.get(0).srcSubpass(VK10.VK_SUBPASS_EXTERNAL).dstSubpass(0)
-                    .srcStageMask(VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)
+                    .srcStageMask(VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                            | VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                            | VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                            | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
                     .dstStageMask(VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
                             | VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
                             | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
-                    .srcAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT)
+                    .srcAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                            | VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
                     .dstAccessMask(VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                             | VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
                             | VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
