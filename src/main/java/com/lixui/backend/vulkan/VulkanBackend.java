@@ -1,26 +1,14 @@
 package com.lixui.backend.vulkan;
 
-import com.lixui.backend.CommandClassifier;
+import com.lixui.backend.DrawBatch;
 import com.lixui.backend.MaskAction;
-import com.lixui.backend.QuadGeometry;
 import com.lixui.backend.ShaderPaint;
 import com.lixui.geometry.Rect;
-import com.lixui.geometry.Transform;
-import com.lixui.graphics.Color;
 import com.lixui.graphics.Paint;
 import com.lixui.render.command.DrawCommand;
 import com.lixui.render.DrawList;
-import com.lixui.render.command.ImageCommand;
 import com.lixui.render.ImageData;
-import com.lixui.render.command.MaskBeginCommand;
-import com.lixui.render.command.MaskEndCommand;
-import com.lixui.render.command.MaskTextureBeginCommand;
-import com.lixui.render.command.MaskTextureEndCommand;
-import com.lixui.render.command.MeshCommand;
-import com.lixui.render.MeshVertex;
 import com.lixui.render.RenderBackend;
-import com.lixui.render.command.ShapeCommand;
-import com.lixui.render.command.TextCommand;
 import com.lixui.render.Texture;
 import com.lixui.render.TextureFilter;
 import com.lixui.render.TextureOptions;
@@ -43,6 +31,7 @@ import org.lwjgl.vulkan.VkDescriptorSetAllocateInfo;
 import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding;
 import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo;
 import org.lwjgl.vulkan.VkDevice;
+import org.lwjgl.vulkan.VkFenceCreateInfo;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
 import org.lwjgl.vulkan.VkImageBlit;
 import org.lwjgl.vulkan.VkImageCreateInfo;
@@ -81,10 +70,12 @@ import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * A Vulkan render backend for rounded rectangles and textured quads.
@@ -98,19 +89,20 @@ import java.util.Objects;
  * {@code glslc --target-env=vulkan1.0 rounded_rect.vert -o rounded_rect.vert.spv}.
  */
 public final class VulkanBackend implements RenderBackend {
-    private static final Rect FULL_UV = new Rect(0, 0, 1, 1);
-    private static final int FLOATS_PER_VERTEX = 13;
-    private static final float MESH_HALF_SIZE = 1_000_000f;
-    private static final int VERTEX_STRIDE = FLOATS_PER_VERTEX * Float.BYTES;
+    private static final int VERTEX_STRIDE = DrawBatch.FLOATS_PER_VERTEX * Float.BYTES;
     private static final int INITIAL_VERTEX_BYTES = 4096;
     private static final int MAX_TEXTURES = 1024;
+    private static final long MAX_STAGING_BYTES = 16L * 1024 * 1024;
     private static final int PUSH_CONSTANT_FLOATS = 4 + ShaderPaint.FLOAT_COUNT;
 
     private final VkPhysicalDevice physicalDevice;
     private final VkDevice device;
     private final VkQueue queue;
-    private final List<Batch> batches = new ArrayList<>();
-    private final List<VulkanTexture> textures = new ArrayList<>();
+    private final List<DrawBatch<VulkanTexture>> batches = new ArrayList<>();
+    private final List<Upload> uploads = new ArrayList<>();
+    private long stagingBytes;
+    private long uploadFence;
+    private final Set<VulkanTexture> textures = new HashSet<>();
     private final Map<TextureOptions, Long> samplers = new LinkedHashMap<>();
     private long descriptorSetLayout;
     private long descriptorPool;
@@ -131,7 +123,7 @@ public final class VulkanBackend implements RenderBackend {
 
     /**
      * Creates the backend, its graphics pipelines and the default texture sampler.
-     * The render pass must provide a depth/stencil attachment for mask support.
+     * Masks require an eight-bit stencil attachment cleared to zero before UI drawing.
      *
      * @param physicalDevice physical device used to select buffer and image memory
      * @param device logical device that owns the created resources
@@ -162,6 +154,12 @@ public final class VulkanBackend implements RenderBackend {
             maskIncrementPipeline = createPipeline(renderPass, sampleCount, MaskAction.PUSH);
             maskDecrementPipeline = createPipeline(renderPass, sampleCount, MaskAction.POP);
             uploadCommandPool = createUploadCommandPool(queueFamily);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                LongBuffer result = stack.mallocLong(1);
+                check(VK10.vkCreateFence(device, VkFenceCreateInfo.calloc(stack).sType$Default(), null, result),
+                        "Create upload fence");
+                uploadFence = result.get(0);
+            }
             descriptorPool = createDescriptorPool();
             whiteTexture = (VulkanTexture) createTexture(new ImageData(1, 1, new byte[] {
                     (byte) 255, (byte) 255, (byte) 255, (byte) 255
@@ -179,6 +177,16 @@ public final class VulkanBackend implements RenderBackend {
      */
     @Override
     public boolean supportsAnalyticShapes() {
+        return true;
+    }
+
+    /**
+     * Enables per-fragment paint on triangle meshes.
+     *
+     * @return true for arbitrary gradient stop counts
+     */
+    @Override
+    public boolean supportsGradientMeshes() {
         return true;
     }
 
@@ -209,11 +217,12 @@ public final class VulkanBackend implements RenderBackend {
      */
     public void endFrame() {
         commandBuffer = null;
+        flushUploads();
     }
 
     /**
-     * Creates a device-local texture from RGBA8 image data with default sampling options and uploads
-     * it synchronously.
+     * Creates a device-local texture with default sampling. Frame uploads complete before the next
+     * draw or end of frame; uploads outside a frame complete before returning.
      *
      * @param image image data with a top-left origin
      * @return the created texture
@@ -226,8 +235,8 @@ public final class VulkanBackend implements RenderBackend {
     }
 
     /**
-     * Creates a device-local texture from RGBA8 image data with explicit sampling options and uploads
-     * it synchronously. A mipmap chain is generated on the GPU when requested.
+     * Creates a device-local texture and generates mipmaps on the GPU when requested. Frame uploads
+     * complete before the next draw or end of frame; other uploads complete before returning.
      *
      * @param image image data with a top-left origin
      * @param options filtering, wrapping and mipmap settings applied to the texture
@@ -247,6 +256,9 @@ public final class VulkanBackend implements RenderBackend {
             imageUsage |= VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         }
         long imageSize = (long) width * height * 4;
+        if (stagingBytes + imageSize > MAX_STAGING_BYTES || uploads.size() >= 64) {
+            flushUploads();
+        }
 
         BufferResource staging = createBuffer(imageSize,
                 VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -255,6 +267,7 @@ public final class VulkanBackend implements RenderBackend {
         long imageMemory = VK10.VK_NULL_HANDLE;
         long imageView = VK10.VK_NULL_HANDLE;
         long descriptorSet = VK10.VK_NULL_HANDLE;
+        VkCommandBuffer upload = null;
         try {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 PointerBuffer mapped = stack.mallocPointer(1);
@@ -302,7 +315,7 @@ public final class VulkanBackend implements RenderBackend {
                 check(VK10.vkCreateImageView(device, viewInfo, null, result), "Create texture view");
                 imageView = result.get(0);
 
-                VkCommandBuffer upload = beginOneTime();
+                upload = beginOneTime();
                 transitionImage(upload, imageHandle,
                         VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         0, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -333,22 +346,33 @@ public final class VulkanBackend implements RenderBackend {
                             VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT,
                             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
                 }
-                endOneTime(upload);
+                check(VK10.vkEndCommandBuffer(upload), "End upload commands");
 
                 descriptorSet = allocateDescriptorSet();
                 updateDescriptorSet(descriptorSet, imageView, sampler(options),
                         VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                uploads.add(new Upload(upload, staging));
+                stagingBytes += imageSize;
+                upload = null;
+                staging = null;
+                if (commandBuffer == null || imageSize >= MAX_STAGING_BYTES) {
+                    flushUploads();
+                }
             }
         } catch (RuntimeException | Error exception) {
+            if (upload != null) {
+                VK10.vkFreeCommandBuffers(device, uploadCommandPool, upload);
+            }
             if (descriptorSet != VK10.VK_NULL_HANDLE) {
                 freeDescriptorSet(descriptorSet);
             }
             destroyTextureResources(imageHandle, imageView, imageMemory);
-            destroyBuffer(staging);
+            if (staging != null) {
+                destroyBuffer(staging);
+            }
             throw exception;
         }
 
-        destroyBuffer(staging);
         VulkanTexture texture = new VulkanTexture(this, imageHandle, imageView, imageMemory,
                 descriptorSet, width, height, true, options);
         textures.add(texture);
@@ -429,6 +453,7 @@ public final class VulkanBackend implements RenderBackend {
     @Override
     public void destroyTexture(Texture texture) {
         VulkanTexture vulkanTexture = asVulkanTexture(texture);
+        flushUploads();
         if (!textures.remove(vulkanTexture)) {
             return;
         }
@@ -446,7 +471,7 @@ public final class VulkanBackend implements RenderBackend {
      *
      * @param drawList commands to render
      * @throws NullPointerException if {@code drawList} is null
-     * @throws IllegalArgumentException if the draw list references a texture owned by another backend
+     * @throws IllegalArgumentException if a sampled texture has been released or belongs to another backend
      * @throws IllegalStateException if {@link #beginFrame(VkCommandBuffer)} or {@link #resize(Viewport)}
      *         has not been called
      */
@@ -461,21 +486,21 @@ public final class VulkanBackend implements RenderBackend {
         }
 
         drawCallCount = 0;
+        flushUploads();
         List<DrawCommand> commands = drawList.commands();
         if (commands.isEmpty()) {
             batches.clear();
             return;
         }
 
-        int vertexFloats = totalVertexFloats(commands);
+        int vertexFloats = DrawBatch.requiredFloats(commands);
         if (vertexFloats == 0) {
             batches.clear();
             return;
         }
 
         ensureVertexCapacity(vertexFloats);
-        mappedVertices.clear();
-        collect(commands);
+        DrawBatch.collect(commands, viewport, whiteTexture, this::sampledTexture, mappedVertices, batches);
         if (batches.isEmpty()) {
             return;
         }
@@ -501,36 +526,51 @@ public final class VulkanBackend implements RenderBackend {
             VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
             LongBuffer descriptorSet = stack.mallocLong(1);
             Paint previousPaint = null;
-            boolean paintSet = false;
-            for (Batch batch : batches) {
+            int previousStop = -1;
+            int stencilMask = -1;
+            int reference = -1;
+            long boundPipeline = VK10.VK_NULL_HANDLE;
+            long boundSet = VK10.VK_NULL_HANDLE;
+            for (DrawBatch<VulkanTexture> batch : batches) {
                 if (!applyScissor(scissor.get(0), batch.clip())) {
                     continue;
                 }
-                if (!paintSet || !Objects.equals(previousPaint, batch.paint())) {
+                if (previousStop != batch.firstStop() || !Objects.equals(previousPaint, batch.paint())) {
                     constants.clear();
                     constants.put(viewport.logicalWidth()).put(viewport.logicalHeight()).put(0).put(0);
-                    ShaderPaint.write(batch.paint(), constants);
+                    ShaderPaint.write(batch.paint(), batch.firstStop(), constants);
                     constants.flip();
                     VK10.vkCmdPushConstants(commandBuffer, pipelineLayout,
                             VK10.VK_SHADER_STAGE_VERTEX_BIT | VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0, constants);
                     previousPaint = batch.paint();
-                    paintSet = true;
+                    previousStop = batch.firstStop();
                 }
                 long batchPipeline = switch (batch.action()) {
                     case DRAW -> pipeline;
                     case PUSH -> maskIncrementPipeline;
                     case POP -> maskDecrementPipeline;
                 };
-                VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, batchPipeline);
-                VK10.vkCmdSetStencilCompareMask(commandBuffer,
-                        VK10.VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
-                VK10.vkCmdSetStencilWriteMask(commandBuffer,
-                        VK10.VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
-                VK10.vkCmdSetStencilReference(commandBuffer,
-                        VK10.VK_STENCIL_FACE_FRONT_AND_BACK, batch.stencilRef());
-                descriptorSet.put(0, batch.texture().descriptorSet());
-                VK10.vkCmdBindDescriptorSets(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
-                        pipelineLayout, 0, descriptorSet, null);
+                if (boundPipeline != batchPipeline) {
+                    VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, batchPipeline);
+                    boundPipeline = batchPipeline;
+                }
+                if (stencilMask != batch.stencilMask()) {
+                    stencilMask = batch.stencilMask();
+                    VK10.vkCmdSetStencilCompareMask(commandBuffer,
+                            VK10.VK_STENCIL_FACE_FRONT_AND_BACK, stencilMask);
+                    VK10.vkCmdSetStencilWriteMask(commandBuffer,
+                            VK10.VK_STENCIL_FACE_FRONT_AND_BACK, stencilMask);
+                }
+                if (reference != batch.stencilRef()) {
+                    reference = batch.stencilRef();
+                    VK10.vkCmdSetStencilReference(commandBuffer, VK10.VK_STENCIL_FACE_FRONT_AND_BACK, reference);
+                }
+                if (boundSet != batch.texture().descriptorSet()) {
+                    boundSet = batch.texture().descriptorSet();
+                    descriptorSet.put(0, boundSet);
+                    VK10.vkCmdBindDescriptorSets(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            pipelineLayout, 0, descriptorSet, null);
+                }
                 VK10.vkCmdSetScissor(commandBuffer, 0, scissor);
                 VK10.vkCmdDraw(commandBuffer, batch.vertexCount(), 1, batch.firstVertex(), 0);
                 drawCallCount++;
@@ -557,6 +597,11 @@ public final class VulkanBackend implements RenderBackend {
         commandBuffer = null;
         viewport = null;
         batches.clear();
+        releaseUploads();
+        if (uploadFence != VK10.VK_NULL_HANDLE) {
+            VK10.vkDestroyFence(device, uploadFence, null);
+            uploadFence = VK10.VK_NULL_HANDLE;
+        }
         List<VulkanTexture> ownedTextures = new ArrayList<>(textures);
         textures.clear();
         for (VulkanTexture texture : ownedTextures) {
@@ -965,22 +1010,49 @@ public final class VulkanBackend implements RenderBackend {
             PointerBuffer result = stack.mallocPointer(1);
             check(VK10.vkAllocateCommandBuffers(device, allocate, result), "Allocate upload commands");
             VkCommandBuffer upload = new VkCommandBuffer(result.get(0), device);
-            VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo.calloc(stack).sType$Default();
-            check(VK10.vkBeginCommandBuffer(upload, begin), "Begin upload commands");
+            VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo.calloc(stack).sType$Default()
+                    .flags(VK10.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+            int status = VK10.vkBeginCommandBuffer(upload, begin);
+            if (status != VK10.VK_SUCCESS) {
+                VK10.vkFreeCommandBuffers(device, uploadCommandPool, upload);
+                check(status, "Begin upload commands");
+            }
             return upload;
         }
     }
 
-    private void endOneTime(VkCommandBuffer upload) {
-        check(VK10.vkEndCommandBuffer(upload), "End upload commands");
+    private void flushUploads() {
+        if (uploads.isEmpty()) {
+            return;
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer commands = stack.mallocPointer(uploads.size());
+            for (Upload upload : uploads) {
+                commands.put(upload.command().address());
+            }
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                     .sType$Default()
-                    .pCommandBuffers(stack.pointers(upload.address()));
-            check(VK10.vkQueueSubmit(queue, submit, VK10.VK_NULL_HANDLE), "Submit upload");
-            check(VK10.vkQueueWaitIdle(queue), "Wait for upload");
-            VK10.vkFreeCommandBuffers(device, uploadCommandPool, upload);
+                    .pCommandBuffers(commands.flip());
+            check(VK10.vkResetFences(device, uploadFence), "Reset upload fence");
+            check(VK10.vkQueueSubmit(queue, submit, uploadFence), "Submit uploads");
+            int status = VK10.vkWaitForFences(device, uploadFence, true, -1L);
+            if (status != VK10.VK_SUCCESS) {
+                // Submitted staging buffers must be idle before cleanup even if the fence wait failed.
+                VK10.vkQueueWaitIdle(queue);
+                check(status, "Wait for uploads");
+            }
+        } finally {
+            releaseUploads();
         }
+    }
+
+    private void releaseUploads() {
+        for (Upload upload : uploads) {
+            VK10.vkFreeCommandBuffers(device, uploadCommandPool, upload.command());
+            destroyBuffer(upload.staging());
+        }
+        uploads.clear();
+        stagingBytes = 0;
     }
 
     private void generateMipmaps(VkCommandBuffer command, long image, int width, int height, int mipLevels) {
@@ -1166,142 +1238,14 @@ public final class VulkanBackend implements RenderBackend {
         throw new IllegalStateException("No suitable Vulkan memory type.");
     }
 
-    private void collect(List<DrawCommand> commands) {
-        batches.clear();
-        Rect currentClip = null;
-        VulkanTexture currentTexture = null;
-        Paint currentPaint = null;
-        int currentStencilRef = 0;
-        MaskAction currentAction = MaskAction.DRAW;
-        int stencilDepth = 0;
-        int batchStartVertex = 0;
-        int batchVertexCount = 0;
-        int vertexIndex = 0;
-        for (DrawCommand command : commands) {
-            MaskAction action = CommandClassifier.maskAction(command);
-            int stencilRef = stencilDepth;
-            VulkanTexture texture = asVulkanTexture(CommandClassifier.textureOf(command, whiteTexture));
-            Paint paint = ShaderPaint.gradient(command);
-            int commandVertices = CommandClassifier.vertexCount(command);
-            if (!command.clip().equals(currentClip) || texture != currentTexture
-                    || stencilRef != currentStencilRef || action != currentAction
-                    || !Objects.equals(paint, currentPaint)) {
-                if (batchVertexCount > 0) {
-                    batches.add(new Batch(batchStartVertex, batchVertexCount,
-                            currentClip, currentTexture, currentStencilRef, currentAction, currentPaint));
-                }
-                currentClip = command.clip();
-                currentTexture = texture;
-                currentPaint = paint;
-                currentStencilRef = stencilRef;
-                currentAction = action;
-                batchStartVertex = vertexIndex;
-                batchVertexCount = 0;
-            }
-            if (command instanceof MaskBeginCommand mask) {
-                appendMask(mask.vertices());
-            } else if (command instanceof MaskEndCommand mask) {
-                appendMask(mask.vertices());
-            } else if (command instanceof MaskTextureBeginCommand mask) {
-                appendTexturedQuad(mask.bounds(), mask.uv(), mask.transform());
-            } else if (command instanceof MaskTextureEndCommand mask) {
-                appendTexturedQuad(mask.bounds(), mask.uv(), mask.transform());
-            } else if (command instanceof TextCommand text) {
-                appendText(text);
-            } else if (command instanceof MeshCommand mesh) {
-                appendMesh(mesh);
-            } else {
-                appendQuad(command);
-            }
-            vertexIndex += commandVertices;
-            batchVertexCount += commandVertices;
-            if (action == MaskAction.PUSH) {
-                stencilDepth++;
-            } else if (action == MaskAction.POP) {
-                stencilDepth--;
-            }
-        }
-        if (batchVertexCount > 0) {
-            batches.add(new Batch(batchStartVertex, batchVertexCount,
-                    currentClip, currentTexture, currentStencilRef, currentAction, currentPaint));
-        }
-    }
-
-
-
-    private void appendQuad(DrawCommand command) {
-        if (command instanceof ImageCommand image) {
-            appendQuad(image.bounds(), image.radius(), image.color(), image.uv(), image.transform(),
-                    image.radius() > 0);
-        } else if (command instanceof ShapeCommand shape) {
-            appendQuad(shape.bounds(), shape.ellipse() ? -1 : shape.radius(), shape.color(),
-                    shape.bounds(), shape.transform(), true);
-        } else {
-            appendQuad(command.bounds(), command.radius(), command.color(), FULL_UV, Transform.IDENTITY, true);
-        }
-    }
-
-    private void appendQuad(Rect bounds, float radius, Color color, Rect uv, Transform transform) {
-        appendQuad(bounds, radius, color, uv, transform, false);
-    }
-
-    private void appendQuad(Rect bounds, float radius, Color color, Rect uv,
-                            Transform transform, boolean feather) {
-        QuadGeometry.append(bounds, radius, color, uv, transform, feather, viewport,
-                this::putVertex);
-    }
-
-    private void appendTexturedQuad(Rect bounds, Rect uv, Transform transform) {
-        appendQuad(bounds, 0, Color.WHITE, uv, transform);
-    }
-
-    private void appendMesh(MeshCommand command) {
-        appendMask(command.vertices());
-    }
-
-    private void appendText(TextCommand command) {
-        for (int index = 0; index < command.glyphs().size(); index++) {
-            appendQuad(command.glyphs().get(index).bounds(), 0, command.colors().get(index),
-                    command.glyphs().get(index).uv(), command.transform());
-        }
-    }
-
-    private void appendMask(List<MeshVertex> vertices) {
-        for (MeshVertex vertex : vertices) {
-            putVertex(vertex.x(), vertex.y(), 0, 0, MESH_HALF_SIZE, MESH_HALF_SIZE, 0,
-                    vertex.color().r(), vertex.color().g(), vertex.color().b(), vertex.color().a(),
-                    0.5f, 0.5f);
-        }
-    }
-
-    private static int totalVertexFloats(List<DrawCommand> commands) {
-        int total = 0;
-        for (DrawCommand command : commands) {
-            total += CommandClassifier.vertexCount(command) * FLOATS_PER_VERTEX;
-        }
-        return total;
-    }
-
-
-    private void putVertex(float x, float y, float localX, float localY,
-                          float halfWidth, float halfHeight, float radius,
-                          float red, float green, float blue, float alpha, float u, float v) {
-        mappedVertices.put(x).put(y)
-                .put(localX).put(localY)
-                .put(halfWidth).put(halfHeight)
-                .put(radius)
-                .put(red).put(green).put(blue).put(alpha)
-                .put(u).put(v);
-    }
-
     private void ensureVertexCapacity(int floats) {
-        int bytes = floats * Float.BYTES;
+        int bytes = Math.multiplyExact(floats, Float.BYTES);
         if (bytes <= vertexCapacity) {
             return;
         }
 
+        int size = Math.max(bytes, Math.clamp(2L * vertexCapacity, INITIAL_VERTEX_BYTES, Integer.MAX_VALUE));
         destroyVertexBuffer();
-        int size = Math.max(bytes, INITIAL_VERTEX_BYTES);
         try {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkBufferCreateInfo bufferInfo = VkBufferCreateInfo.calloc(stack)
@@ -1378,6 +1322,14 @@ public final class VulkanBackend implements RenderBackend {
         vertexCapacity = 0;
     }
 
+    private VulkanTexture sampledTexture(Texture texture) {
+        VulkanTexture resolved = asVulkanTexture(texture);
+        if (resolved != whiteTexture && !textures.contains(resolved)) {
+            throw new IllegalArgumentException("Texture has already been released.");
+        }
+        return resolved;
+    }
+
     private VulkanTexture asVulkanTexture(Texture texture) {
         Objects.requireNonNull(texture, "texture");
         if (!(texture instanceof VulkanTexture vulkanTexture) || !vulkanTexture.belongsTo(this)) {
@@ -1392,8 +1344,7 @@ public final class VulkanBackend implements RenderBackend {
         }
     }
 
-    private record Batch(int firstVertex, int vertexCount, Rect clip, VulkanTexture texture,
-                         int stencilRef, MaskAction action, Paint paint) {
+    private record Upload(VkCommandBuffer command, BufferResource staging) {
     }
 
 

@@ -60,7 +60,6 @@ public final class OpenGlLayer implements RenderBackend {
             throw new IllegalArgumentException("Sample count must be positive.");
         }
         try (OpenGlState state = new OpenGlState()) {
-            state.prepareUpload();
             try {
                 backend = new OpenGlBackend();
                 program = OpenGlBackend.createProgram("layer.vert", "layer.frag");
@@ -83,6 +82,16 @@ public final class OpenGlLayer implements RenderBackend {
      */
     @Override
     public boolean supportsAnalyticShapes() {
+        return true;
+    }
+
+    /**
+     * Reports support for gradients on arbitrary meshes.
+     *
+     * @return true for per-fragment mesh paint
+     */
+    @Override
+    public boolean supportsGradientMeshes() {
         return true;
     }
 
@@ -121,7 +130,6 @@ public final class OpenGlLayer implements RenderBackend {
             return;
         }
         try (OpenGlState state = new OpenGlState()) {
-            state.prepareUpload();
             state.prepareDrawing();
             ensureTarget();
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, framebuffer);

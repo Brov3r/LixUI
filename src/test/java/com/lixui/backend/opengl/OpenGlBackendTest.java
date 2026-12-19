@@ -2,6 +2,8 @@ package com.lixui.backend.opengl;
 
 import com.lixui.widget.testsupport.TestViewports;
 import com.lixui.backend.BatchScenario;
+import com.lixui.backend.GradientScenario;
+import com.lixui.backend.MaskScenario;
 import com.lixui.backend.MipmapScenario;
 import com.lixui.geometry.Point;
 import com.lixui.geometry.Rect;
@@ -9,6 +11,7 @@ import com.lixui.geometry.Transform;
 import com.lixui.graphics.Color;
 import com.lixui.graphics.GradientStop;
 import com.lixui.graphics.Paint;
+import com.lixui.render.DrawList;
 import com.lixui.render.RenderManager;
 import com.lixui.render.ImageData;
 import com.lixui.render.Texture;
@@ -66,6 +69,10 @@ class OpenGlBackendTest {
                 assertEquals(GL11.GL_NO_ERROR, GL11.glGetError(),
                         "Default framebuffer drawing must not raise GL errors.");
                 verifyGradients(renderer);
+                renderer.begin();
+                GradientScenario.draw(renderer);
+                renderer.end();
+                GradientScenario.verify(OpenGlBackendTest::assertPixel);
                 Texture nearest = MipmapScenario.stripes(renderer, TextureFilter.NEAREST);
                 Texture linear = MipmapScenario.stripes(renderer, TextureFilter.LINEAR);
                 clear();
@@ -90,6 +97,10 @@ class OpenGlBackendTest {
                 assertPixel(15, 15, Color.WHITE, 1);
                 assertPixel(42, 42, Color.WHITE, 1);
                 assertEquals(0, pixel(70, 70, 3));
+                verifyRepeatedOffscreenClip(backend, texture);
+                verifyMasks(renderer);
+                backend.draw(MaskScenario.overlapping());
+                MaskScenario.verifyOverlapping(OpenGlBackendTest::assertPixel);
                 try (OpenGlBackend foreign = new OpenGlBackend()) {
                     Texture foreignTexture = foreign.createTexture(new ImageData(1, 1,
                             new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}));
@@ -113,6 +124,12 @@ class OpenGlBackendTest {
                     assertFalse(GL11.glIsTexture(foreignId),
                             "Owned textures must be deleted by their backend.");
                 }
+                backend.destroyTexture(rows);
+                renderer.begin();
+                renderer.pushMaskTexture(rows, renderer.viewport());
+                renderer.rect(renderer.viewport(), Color.WHITE);
+                renderer.popMask();
+                assertThrows(IllegalArgumentException.class, renderer::end);
                 assertEquals(GL11.GL_NO_ERROR, GL11.glGetError());
             }
         } finally {
@@ -122,6 +139,34 @@ class OpenGlBackendTest {
             }
             GLFW.glfwTerminate();
         }
+    }
+
+    private static void verifyMasks(RenderManager renderer) {
+        renderer.begin();
+        MaskScenario.empty(renderer);
+        renderer.end();
+        assertPixel(32, 32, Color.BLACK, 1);
+        renderer.begin();
+        MaskScenario.mixed(renderer);
+        renderer.end();
+        MaskScenario.verifyMixed(OpenGlBackendTest::assertPixel);
+        renderer.begin();
+        MaskScenario.deep(renderer);
+        renderer.end();
+        MaskScenario.verifyDeep(OpenGlBackendTest::assertPixel);
+    }
+
+    private static void verifyRepeatedOffscreenClip(OpenGlBackend backend, Texture texture) {
+        DrawList list = new DrawList(new Rect(0, 0, 256, 128));
+        Rect bounds = new Rect(0, 0, 128, 128);
+        list.rect(bounds, Color.BLACK);
+        list.pushClip(new Rect(160, 0, 32, 32));
+        list.rect(bounds, Color.WHITE);
+        list.image(texture, bounds);
+        list.popClip();
+        backend.draw(list);
+        assertEquals(1, backend.drawCallCount());
+        assertPixel(64, 64, Color.BLACK, 1);
     }
 
     private static void verifyGradients(RenderManager renderer) {

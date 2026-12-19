@@ -72,7 +72,7 @@ public final class CommandClassifier {
      */
     public static int vertexCount(DrawCommand command) {
         if (command instanceof TextCommand text) {
-            return text.glyphs().size() * VERTICES_PER_QUAD;
+            return Math.multiplyExact(text.glyphs().size(), VERTICES_PER_QUAD);
         }
         if (command instanceof MeshCommand mesh) {
             return mesh.vertices().size();

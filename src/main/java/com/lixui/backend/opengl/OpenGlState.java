@@ -8,7 +8,6 @@ import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
-import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL33;
@@ -26,24 +25,17 @@ final class OpenGlState implements AutoCloseable {
             GL11.GL_COLOR_LOGIC_OP, GL30.GL_FRAMEBUFFER_SRGB, GL13.GL_SAMPLE_ALPHA_TO_COVERAGE,
             GL13.GL_SAMPLE_COVERAGE, GL32.GL_SAMPLE_MASK
     };
-    private static final int[] UNPACK_PARAMETERS = {
-            GL11.GL_UNPACK_ALIGNMENT, GL11.GL_UNPACK_ROW_LENGTH,
-            GL11.GL_UNPACK_SKIP_PIXELS, GL11.GL_UNPACK_SKIP_ROWS
-    };
     private static final int MAX_DRAW_BUFFER_TARGETS =
             GL20.GL_DRAW_BUFFER15 - GL20.GL_DRAW_BUFFER0 + 1;
     private final boolean[] enabled = new boolean[CAPABILITIES.length];
-    private final int[] unpack = new int[UNPACK_PARAMETERS.length];
     private final boolean[] clipDistances = new boolean[GL11.glGetInteger(GL30.GL_MAX_CLIP_DISTANCES)];
     private final int program = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
     private final int vertexArray = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
     private final int arrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
-    private final int unpackBuffer = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
     private final int drawFramebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
     private final int readFramebuffer = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
     private final int renderbuffer = GL11.glGetInteger(GL30.GL_RENDERBUFFER_BINDING);
-    private final int activeTexture = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
-    private final int texture;
+    private final OpenGlUploadState upload;
     private final int sampler;
     private final int[] viewport = new int[4];
     private final int[] scissor = new int[4];
@@ -73,9 +65,6 @@ final class OpenGlState implements AutoCloseable {
     OpenGlState() {
         for (int index = 0; index < CAPABILITIES.length; index++) {
             enabled[index] = GL11.glIsEnabled(CAPABILITIES[index]);
-        }
-        for (int index = 0; index < unpack.length; index++) {
-            unpack[index] = GL11.glGetInteger(UNPACK_PARAMETERS[index]);
         }
         for (int index = 0; index < clipDistances.length; index++) {
             clipDistances[index] = GL11.glIsEnabled(GL30.GL_CLIP_DISTANCE0 + index);
@@ -119,23 +108,12 @@ final class OpenGlState implements AutoCloseable {
         }
         multipleDrawBuffers = activeDrawBuffers > 1;
         compositionDrawBuffers[0] = drawBufferTargets.length == 0 ? GL11.GL_NONE : drawBufferTargets[0];
-        GL13.glActiveTexture(GL13.GL_TEXTURE0);
-        texture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        upload = new OpenGlUploadState();
         sampler = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
     }
 
     int drawFramebuffer() {
         return drawFramebuffer;
-    }
-
-    void prepareUpload() {
-        // Texture uploads and target creation must only touch the captured unit-zero binding.
-        GL13.glActiveTexture(GL13.GL_TEXTURE0);
-        GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
-        GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
-        GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
-        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
-        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
     }
 
     void prepareDrawing() {
@@ -183,14 +161,8 @@ final class OpenGlState implements AutoCloseable {
         GL20.glUseProgram(program);
         GL30.glBindVertexArray(vertexArray);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, arrayBuffer);
-        GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, unpackBuffer);
-        for (int index = 0; index < unpack.length; index++) {
-            GL11.glPixelStorei(UNPACK_PARAMETERS[index], unpack[index]);
-        }
-        GL13.glActiveTexture(GL13.GL_TEXTURE0);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
+        upload.close();
         GL33.glBindSampler(0, sampler);
-        GL13.glActiveTexture(activeTexture);
         GL11.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         GL11.glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
         GL11.glPolygonMode(GL11.GL_FRONT_AND_BACK, polygonMode[0]);

@@ -117,6 +117,16 @@ public final class VulkanLayer implements RenderBackend {
     }
 
     /**
+     * Reports support for gradients on arbitrary meshes.
+     *
+     * @return true for per-fragment mesh paint
+     */
+    @Override
+    public boolean supportsGradientMeshes() {
+        return true;
+    }
+
+    /**
      * Sets the layer dimensions; physical attachments are resized on the next frame.
      *
      * @param viewport physical and logical dimensions of the composition target

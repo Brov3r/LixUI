@@ -444,6 +444,12 @@ public final class DrawList {
         appendMesh(vertices, true);
     }
 
+    void gradientMesh(List<MeshVertex> vertices, Paint gradient, Transform transform) {
+        if (!vertices.isEmpty() && !clip().isEmpty()) {
+            commands.add(new MeshCommand(vertices, boundsOf(vertices), clip(), gradient, transform));
+        }
+    }
+
     private void appendMesh(List<MeshVertex> vertices, boolean owned) {
         Objects.requireNonNull(vertices, "vertices");
         if (vertices.isEmpty()) {

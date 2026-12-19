@@ -65,14 +65,18 @@ public final class QuadGeometry {
         float halfHeight = bounds.height() / 2;
         float padX = 0;
         float padY = 0;
-        float determinant = Math.abs(transform.m00() * transform.m11()
-                - transform.m01() * transform.m10());
+        double determinant = Math.abs((double) transform.m00() * transform.m11()
+                - (double) transform.m01() * transform.m10());
         if (feather && determinant > 0) {
             // Reserve a physical pixel outside the contour so the shader can cover both sides of an edge.
-            padX = (Math.abs(transform.m11()) / viewport.scaleX()
-                    + Math.abs(transform.m01()) / viewport.scaleY()) / determinant;
-            padY = (Math.abs(transform.m10()) / viewport.scaleX()
-                    + Math.abs(transform.m00()) / viewport.scaleY()) / determinant;
+            padX = (float) ((Math.abs(transform.m11()) / viewport.scaleX()
+                    + Math.abs(transform.m01()) / viewport.scaleY()) / determinant);
+            padY = (float) ((Math.abs(transform.m10()) / viewport.scaleX()
+                    + Math.abs(transform.m00()) / viewport.scaleY()) / determinant);
+            if (!Float.isFinite(padX) || !Float.isFinite(padY)) {
+                padX = 0;
+                padY = 0;
+            }
         }
         float localWidth = halfWidth + padX;
         float localHeight = halfHeight + padY;
@@ -85,10 +89,10 @@ public final class QuadGeometry {
         float x3 = x0;
         float y3 = y2;
         if (!transform.isIdentity()) {
-            Point topLeft = transform.apply(new Point(x0, y0));
-            Point topRight = transform.apply(new Point(x1, y1));
-            Point bottomRight = transform.apply(new Point(x2, y2));
-            Point bottomLeft = transform.apply(new Point(x3, y3));
+            Point topLeft = transform.apply(x0, y0);
+            Point topRight = transform.apply(x1, y1);
+            Point bottomRight = transform.apply(x2, y2);
+            Point bottomLeft = transform.apply(x3, y3);
             x0 = topLeft.x();
             y0 = topLeft.y();
             x1 = topRight.x();

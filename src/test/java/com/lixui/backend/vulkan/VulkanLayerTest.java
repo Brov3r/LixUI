@@ -1,5 +1,7 @@
 package com.lixui.backend.vulkan;
 
+import com.lixui.backend.GradientScenario;
+import com.lixui.backend.MaskScenario;
 import com.lixui.backend.MipmapScenario;
 import com.lixui.geometry.Point;
 import com.lixui.geometry.Rect;
@@ -54,6 +56,7 @@ import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.List;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -128,6 +131,107 @@ class VulkanLayerTest {
             host.readBack();
             assertEquals(0, layer.drawCallCount());
             host.assertPixel(5, 5, 0, 0, 255);
+        }
+    }
+
+    @Test
+    void evaluatesTransformedGradientMeshesAtEachFragment() {
+        try (Host host = new Host();
+                VulkanLayer layer = new VulkanLayer(host.physical, host.device, host.queue, host.family,
+                        host.loadPass, VK10.VK_SAMPLE_COUNT_1_BIT)) {
+            RenderManager renderer = new RenderManager(layer);
+            renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
+            drawMasks(host, layer, renderer, GradientScenario::draw);
+            GradientScenario.verify(host::assertPixel);
+        }
+    }
+
+    @Test
+    void rejectsFreedMaskDescriptorsBeforeRecordingDraws() {
+        try (Host host = new Host();
+                VulkanLayer layer = new VulkanLayer(host.physical, host.device, host.queue, host.family,
+                        host.loadPass, VK10.VK_SAMPLE_COUNT_1_BIT)) {
+            RenderManager renderer = new RenderManager(layer);
+            renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
+            Texture texture = renderer.createTexture(new ImageData(1, 1, new byte[]{0, 0, 0, -1}));
+            renderer.destroyTexture(texture);
+            host.begin();
+            layer.beginFrame(host.command);
+            renderer.begin();
+            renderer.pushMaskTexture(texture, renderer.viewport());
+            renderer.rect(renderer.viewport(), Color.WHITE);
+            renderer.popMask();
+            assertThrows(IllegalArgumentException.class, renderer::end);
+            layer.endFrame();
+            host.beginPass(host.clearPass);
+            VK10.vkCmdEndRenderPass(host.command);
+            host.readBack();
+            host.assertPixel(32, 32, 0, 0, 255);
+        }
+    }
+
+    @Test
+    void rendersEmptyMixedAndDeepMasksWithoutChangingHostStencil() {
+        try (Host host = new Host();
+                VulkanLayer layer = new VulkanLayer(host.physical, host.device, host.queue, host.family,
+                        host.loadPass, VK10.VK_SAMPLE_COUNT_1_BIT)) {
+            RenderManager renderer = new RenderManager(layer);
+            renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
+            drawMasks(host, layer, renderer, MaskScenario::empty);
+            host.assertPixel(32, 32, 0, 0, 0);
+            drawMasks(host, layer, renderer, MaskScenario::mixed);
+            MaskScenario.verifyMixed(host::assertPixel);
+            drawMasks(host, layer, renderer, MaskScenario::deep);
+            MaskScenario.verifyDeep(host::assertPixel);
+            host.begin();
+            layer.beginFrame(host.command);
+            layer.draw(MaskScenario.overlapping());
+            readMasks(host, layer);
+            MaskScenario.verifyOverlapping(host::assertPixel);
+        }
+    }
+
+    private static void drawMasks(Host host, VulkanLayer layer, RenderManager renderer,
+                                  Consumer<RenderManager> scene) {
+        host.begin();
+        layer.beginFrame(host.command);
+        renderer.begin();
+        scene.accept(renderer);
+        renderer.end();
+        readMasks(host, layer);
+    }
+
+    private static void readMasks(Host host, VulkanLayer layer) {
+        layer.endFrame();
+        host.beginPass(host.clearPass);
+        layer.composite(host.command);
+        VK10.vkCmdEndRenderPass(host.command);
+        host.readBack();
+        host.assertDepthStencilPreserved();
+    }
+
+    @Test
+    void drawsTexturesUploadedTogetherDuringFrameRecording() {
+        try (Host host = new Host();
+                VulkanLayer layer = new VulkanLayer(host.physical, host.device, host.queue, host.family,
+                        host.loadPass, VK10.VK_SAMPLE_COUNT_1_BIT)) {
+            RenderManager renderer = new RenderManager(layer);
+            renderer.resize(new Viewport(SIZE, SIZE, SIZE, SIZE));
+            host.begin();
+            layer.beginFrame(host.command);
+            renderer.begin();
+            Texture red = layer.createTexture(new ImageData(1, 1, new byte[]{-1, 0, 0, -1}));
+            Texture green = layer.createTexture(new ImageData(1, 1, new byte[]{0, -1, 0, -1}));
+            renderer.image(red, new Rect(0, 0, 32, 32));
+            renderer.image(green, new Rect(32, 0, 32, 32));
+            renderer.end();
+            layer.endFrame();
+            host.beginPass(host.clearPass);
+            layer.composite(host.command);
+            VK10.vkCmdEndRenderPass(host.command);
+            host.readBack();
+            host.assertPixel(16, 16, 255, 0, 0);
+            host.assertPixel(48, 16, 0, 255, 0);
         }
     }
 

@@ -107,6 +107,17 @@ class OpenGlLayerTest {
             }
             assertEquals(GL11.GL_NO_ERROR, GL11.glGetError(), "MRT setup must be valid.");
 
+            try (OpenGlBackend direct = new OpenGlBackend()) {
+                RenderManager renderer = new RenderManager(direct);
+                renderer.resize(TestViewports.FRAMEBUFFER);
+                renderer.begin();
+                renderer.pushMaskRect(new Rect(10, 10, 20, 20));
+                renderer.rect(renderer.viewport(), Color.WHITE);
+                renderer.popMask();
+                assertThrows(IllegalStateException.class, renderer::end);
+                assertAttachmentPixel(0, 20, 20, 0, 0, 255);
+            }
+
             try (OpenGlLayer layer = new OpenGlLayer()) {
                 RenderManager renderer = new RenderManager(layer);
                 renderer.resize(TestViewports.FRAMEBUFFER);

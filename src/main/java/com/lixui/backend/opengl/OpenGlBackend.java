@@ -1,26 +1,13 @@
 package com.lixui.backend.opengl;
 
-import com.lixui.backend.CommandClassifier;
+import com.lixui.backend.DrawBatch;
 import com.lixui.backend.MaskAction;
-import com.lixui.backend.QuadGeometry;
 import com.lixui.backend.ShaderPaint;
 import com.lixui.geometry.Rect;
-import com.lixui.geometry.Transform;
-import com.lixui.graphics.Color;
 import com.lixui.graphics.Paint;
-import com.lixui.render.command.DrawCommand;
 import com.lixui.render.DrawList;
-import com.lixui.render.command.ImageCommand;
 import com.lixui.render.ImageData;
-import com.lixui.render.command.MaskBeginCommand;
-import com.lixui.render.command.MaskEndCommand;
-import com.lixui.render.command.MaskTextureBeginCommand;
-import com.lixui.render.command.MaskTextureEndCommand;
-import com.lixui.render.command.MeshCommand;
-import com.lixui.render.MeshVertex;
 import com.lixui.render.RenderBackend;
-import com.lixui.render.command.ShapeCommand;
-import com.lixui.render.command.TextCommand;
 import com.lixui.render.Texture;
 import com.lixui.render.TextureFilter;
 import com.lixui.render.TextureOptions;
@@ -42,8 +29,10 @@ import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * An OpenGL 3.3+ Core render backend for rounded rectangles and textured quads.
@@ -53,15 +42,10 @@ import java.util.Objects;
  * Use {@link OpenGlLayer} to isolate UI attachments and preserve the host application's GL state.
  */
 public final class OpenGlBackend implements RenderBackend {
-    private static final Rect FULL_UV = new Rect(0, 0, 1, 1);
-    private static final float MESH_HALF_SIZE = 1_000_000f;
-    private static final int FLOATS_PER_VERTEX = 13;
-    private static final int VERTICES_PER_QUAD = 6;
-    private static final int FLOATS_PER_QUAD = FLOATS_PER_VERTEX * VERTICES_PER_QUAD;
     private static final int INITIAL_CAPACITY = 4096;
 
-    private final List<Batch> batches = new ArrayList<>();
-    private final List<GlTexture> textures = new ArrayList<>();
+    private final List<DrawBatch<GlTexture>> batches = new ArrayList<>();
+    private final Set<GlTexture> textures = new HashSet<>();
     private FloatBuffer vertices = MemoryUtil.memAllocFloat(INITIAL_CAPACITY);
     private GlTexture whiteTexture;
     private int program;
@@ -71,7 +55,6 @@ public final class OpenGlBackend implements RenderBackend {
     private int textureLocation;
     private int paintLocation;
     private Viewport viewport;
-    private int floatCount;
     private int drawCallCount;
 
     /**
@@ -103,6 +86,16 @@ public final class OpenGlBackend implements RenderBackend {
      */
     @Override
     public boolean supportsAnalyticShapes() {
+        return true;
+    }
+
+    /**
+     * Enables per-fragment paint on triangle meshes.
+     *
+     * @return true for arbitrary gradient stop counts
+     */
+    @Override
+    public boolean supportsGradientMeshes() {
         return true;
     }
 
@@ -143,8 +136,7 @@ public final class OpenGlBackend implements RenderBackend {
     public Texture createTexture(ImageData image, TextureOptions options) {
         Objects.requireNonNull(image, "image");
         Objects.requireNonNull(options, "options");
-        try (OpenGlState state = new OpenGlState()) {
-            state.prepareUpload();
+        try (OpenGlUploadState state = new OpenGlUploadState()) {
             return uploadTexture(image, options);
         }
     }
@@ -248,7 +240,8 @@ public final class OpenGlBackend implements RenderBackend {
      *
      * @param drawList commands to render
      * @throws NullPointerException if {@code drawList} is null
-     * @throws IllegalStateException if {@link #resize(Viewport)} has not been called
+     * @throws IllegalArgumentException if a sampled texture has been released or belongs to another backend
+     * @throws IllegalStateException if the viewport is unknown or masks lack an eight-bit stencil buffer
      */
     @Override
     public void draw(DrawList drawList) {
@@ -258,16 +251,26 @@ public final class OpenGlBackend implements RenderBackend {
         }
 
         drawCallCount = 0;
-        collect(drawList);
+        int required = DrawBatch.requiredFloats(drawList.commands());
+        if (required > vertices.capacity()) {
+            int capacity = Math.max(required, Math.clamp(2L * vertices.capacity(), 0, Integer.MAX_VALUE));
+            FloatBuffer grown = MemoryUtil.memAllocFloat(capacity);
+            MemoryUtil.memFree(vertices);
+            vertices = grown;
+        }
+        DrawBatch.collect(drawList.commands(), viewport, whiteTexture, this::sampledTexture, vertices, batches);
         if (batches.isEmpty()) {
             return;
         }
 
+        boolean usesStencil = usesStencil();
+        if (usesStencil) {
+            requireStencilBuffer();
+        }
         GL11.glViewport(0, 0, viewport.framebufferWidth(), viewport.framebufferHeight());
         boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
         boolean stencilWasEnabled = GL11.glIsEnabled(GL11.GL_STENCIL_TEST);
         boolean multisampleWasEnabled = GL11.glIsEnabled(GL13.GL_MULTISAMPLE);
-        boolean usesStencil = usesStencil();
         int previousStencilMask = 0;
         int previousClearStencil = 0;
         if (usesStencil) {
@@ -294,7 +297,7 @@ public final class OpenGlBackend implements RenderBackend {
 
         GL30.glBindVertexArray(vertexArray);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vertexBuffer);
-        vertices.position(0).limit(floatCount);
+        vertices.flip();
         GL15.glBufferData(GL15.GL_ARRAY_BUFFER, vertices, GL15.GL_STREAM_DRAW);
         vertices.clear();
 
@@ -303,28 +306,36 @@ public final class OpenGlBackend implements RenderBackend {
         GL20.glUniform1i(textureLocation, 0);
         GL11.glEnable(GL11.GL_SCISSOR_TEST);
         Paint previousPaint = null;
-        boolean paintSet = false;
+        int previousStop = -1;
         Rect appliedClip = null;
+        boolean clipVisible = false;
         int appliedStencilRef = Integer.MIN_VALUE;
+        int appliedStencilMask = 0xFF;
         MaskAction appliedAction = null;
         int boundTexture = -1;
-        for (Batch batch : batches) {
+        for (DrawBatch<GlTexture> batch : batches) {
             if (!Objects.equals(batch.clip(), appliedClip)) {
                 appliedClip = batch.clip();
-                if (!applyClip(appliedClip)) {
-                    continue;
-                }
+                clipVisible = applyClip(appliedClip);
+            }
+            if (!clipVisible) {
+                continue;
             }
             if (usesStencil && (appliedStencilRef != batch.stencilRef()
+                    || appliedStencilMask != batch.stencilMask()
                     || appliedAction != batch.action())) {
+                if (appliedStencilMask != batch.stencilMask()) {
+                    GL11.glStencilMask(batch.stencilMask());
+                    appliedStencilMask = batch.stencilMask();
+                }
                 applyStencil(batch);
                 appliedStencilRef = batch.stencilRef();
                 appliedAction = batch.action();
             }
-            if (!paintSet || !Objects.equals(previousPaint, batch.paint())) {
-                applyPaint(batch.paint());
+            if (previousStop != batch.firstStop() || !Objects.equals(previousPaint, batch.paint())) {
+                applyPaint(batch.paint(), batch.firstStop());
                 previousPaint = batch.paint();
-                paintSet = true;
+                previousStop = batch.firstStop();
             }
             int textureId = batch.texture().id();
             if (textureId != boundTexture) {
@@ -405,7 +416,7 @@ public final class OpenGlBackend implements RenderBackend {
         GL30.glBindVertexArray(vertexArray);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vertexBuffer);
 
-        int stride = FLOATS_PER_VERTEX * Float.BYTES;
+        int stride = DrawBatch.FLOATS_PER_VERTEX * Float.BYTES;
         GL20.glEnableVertexAttribArray(0);
         GL20.glVertexAttribPointer(0, 2, GL11.GL_FLOAT, false, stride, 0L);
         GL20.glEnableVertexAttribArray(1);
@@ -423,75 +434,20 @@ public final class OpenGlBackend implements RenderBackend {
         GL30.glBindVertexArray(0);
     }
 
-    private void collect(DrawList drawList) {
-        floatCount = 0;
-        batches.clear();
-        if (vertices.capacity() < FLOATS_PER_QUAD) {
-            growCapacity(FLOATS_PER_QUAD);
-        }
-
-        Rect currentClip = null;
-        GlTexture currentTexture = null;
-        Paint currentPaint = null;
-        int currentStencilRef = 0;
-        MaskAction currentAction = MaskAction.DRAW;
-        int stencilDepth = 0;
-        int batchStartVertex = 0;
-        int batchVertexCount = 0;
-        for (DrawCommand command : drawList.commands()) {
-            MaskAction action = CommandClassifier.maskAction(command);
-            int stencilRef = stencilDepth;
-            GlTexture texture = asGlTexture(CommandClassifier.textureOf(command, whiteTexture));
-            Paint paint = ShaderPaint.gradient(command);
-            if (!command.clip().equals(currentClip) || texture != currentTexture
-                    || stencilRef != currentStencilRef || action != currentAction
-                    || !Objects.equals(paint, currentPaint)) {
-                if (batchVertexCount > 0) {
-                    batches.add(new Batch(batchStartVertex, batchVertexCount,
-                            currentClip, currentTexture, currentStencilRef, currentAction, currentPaint));
-                }
-                currentClip = command.clip();
-                currentTexture = texture;
-                currentPaint = paint;
-                currentStencilRef = stencilRef;
-                currentAction = action;
-                batchStartVertex = floatCount / FLOATS_PER_VERTEX;
-                batchVertexCount = 0;
-            }
-            int commandVertices = CommandClassifier.vertexCount(command);
-            ensureCapacity(commandVertices * FLOATS_PER_VERTEX);
-            if (command instanceof MaskBeginCommand mask) {
-                appendMask(mask.vertices());
-            } else if (command instanceof MaskEndCommand mask) {
-                appendMask(mask.vertices());
-            } else if (command instanceof MaskTextureBeginCommand mask) {
-                appendTexturedQuad(mask.bounds(), mask.uv(), mask.transform());
-            } else if (command instanceof MaskTextureEndCommand mask) {
-                appendTexturedQuad(mask.bounds(), mask.uv(), mask.transform());
-            } else if (command instanceof TextCommand text) {
-                appendText(text);
-            } else if (command instanceof MeshCommand mesh) {
-                appendMesh(mesh);
-            } else {
-                appendQuad(command);
-            }
-            batchVertexCount += commandVertices;
-            if (action == MaskAction.PUSH) {
-                stencilDepth++;
-            } else if (action == MaskAction.POP) {
-                stencilDepth--;
-            }
-        }
-        if (batchVertexCount > 0) {
-            batches.add(new Batch(batchStartVertex, batchVertexCount,
-                    currentClip, currentTexture, currentStencilRef, currentAction, currentPaint));
+    private static void requireStencilBuffer() {
+        int target = GL30.GL_DRAW_FRAMEBUFFER;
+        int attachment = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING) == 0
+                ? GL11.GL_STENCIL : GL30.GL_STENCIL_ATTACHMENT;
+        if (GL30.glGetFramebufferAttachmentParameteri(target, attachment,
+                GL30.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) == GL11.GL_NONE
+                || GL30.glGetFramebufferAttachmentParameteri(target, attachment,
+                GL30.GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE) < 8) {
+            throw new IllegalStateException("Masks require an eight-bit stencil buffer or OpenGlLayer.");
         }
     }
 
-
-
     private boolean usesStencil() {
-        for (Batch batch : batches) {
+        for (DrawBatch<GlTexture> batch : batches) {
             if (batch.action() != MaskAction.DRAW) {
                 return true;
             }
@@ -499,8 +455,8 @@ public final class OpenGlBackend implements RenderBackend {
         return false;
     }
 
-    private void applyStencil(Batch batch) {
-        GL11.glStencilFunc(GL11.GL_EQUAL, batch.stencilRef(), 0xFF);
+    private void applyStencil(DrawBatch<GlTexture> batch) {
+        GL11.glStencilFunc(GL11.GL_EQUAL, batch.stencilRef(), batch.stencilMask());
         switch (batch.action()) {
             case DRAW -> {
                 GL11.glStencilOp(GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_KEEP);
@@ -518,91 +474,13 @@ public final class OpenGlBackend implements RenderBackend {
         }
     }
 
-    private void appendQuad(DrawCommand command) {
-        if (command instanceof ImageCommand image) {
-            appendQuad(image.bounds(), image.radius(), image.color(), image.uv(), image.transform(),
-                    image.radius() > 0);
-        } else if (command instanceof ShapeCommand shape) {
-            appendQuad(shape.bounds(), shape.ellipse() ? -1 : shape.radius(), shape.color(),
-                    shape.bounds(), shape.transform(), true);
-        } else {
-            appendQuad(command.bounds(), command.radius(), command.color(), FULL_UV, Transform.IDENTITY, true);
-        }
-    }
-
-    private void appendQuad(Rect bounds, float radius, Color color, Rect uv, Transform transform) {
-        appendQuad(bounds, radius, color, uv, transform, false);
-    }
-
-    private void appendQuad(Rect bounds, float radius, Color color, Rect uv,
-                            Transform transform, boolean feather) {
-        QuadGeometry.append(bounds, radius, color, uv, transform, feather, viewport,
-                this::putVertex);
-    }
-
-    private void appendTexturedQuad(Rect bounds, Rect uv, Transform transform) {
-        appendQuad(bounds, 0, Color.WHITE, uv, transform);
-    }
-
-    private void applyPaint(Paint paint) {
+    private void applyPaint(Paint paint, int firstStop) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             FloatBuffer parameters = stack.mallocFloat(ShaderPaint.FLOAT_COUNT);
-            ShaderPaint.write(paint, parameters);
+            ShaderPaint.write(paint, firstStop, parameters);
             parameters.flip();
             GL20.glUniform4fv(paintLocation, parameters);
         }
-    }
-
-    private void appendMesh(MeshCommand command) {
-        appendMask(command.vertices());
-    }
-
-    private void appendText(TextCommand command) {
-        for (int index = 0; index < command.glyphs().size(); index++) {
-            appendQuad(command.glyphs().get(index).bounds(), 0, command.colors().get(index),
-                    command.glyphs().get(index).uv(), command.transform());
-        }
-    }
-
-    private void appendMask(List<MeshVertex> vertices) {
-        for (MeshVertex vertex : vertices) {
-            Color color = vertex.color();
-            putVertex(vertex.x(), vertex.y(), 0, 0, MESH_HALF_SIZE, MESH_HALF_SIZE, 0,
-                    color.r(), color.g(), color.b(), color.a(), 0.5f, 0.5f);
-        }
-    }
-
-    private void putVertex(float x, float y, float localX, float localY,
-                           float halfWidth, float halfHeight, float radius,
-                           float red, float green, float blue, float alpha,
-                           float u, float v) {
-        vertices.put(x).put(y)
-                .put(localX).put(localY)
-                .put(halfWidth).put(halfHeight)
-                .put(radius)
-                .put(red).put(green).put(blue).put(alpha)
-                .put(u).put(v);
-        floatCount += FLOATS_PER_VERTEX;
-    }
-
-    private void ensureCapacity(int additionalFloats) {
-        int required = floatCount + additionalFloats;
-        if (required > vertices.capacity()) {
-            growCapacity(required);
-        }
-    }
-
-    private void growCapacity(int required) {
-        int capacity = vertices.capacity();
-        while (capacity < required) {
-            capacity *= 2;
-        }
-        FloatBuffer grown = MemoryUtil.memAllocFloat(capacity);
-        vertices.flip();
-        grown.put(vertices);
-        grown.position(floatCount);
-        MemoryUtil.memFree(vertices);
-        vertices = grown;
     }
 
     private boolean applyClip(Rect clip) {
@@ -625,6 +503,14 @@ public final class OpenGlBackend implements RenderBackend {
                 scissorWidth,
                 scissorHeight);
         return true;
+    }
+
+    private GlTexture sampledTexture(Texture texture) {
+        GlTexture resolved = asGlTexture(texture);
+        if (resolved.owned() && resolved != whiteTexture && !textures.contains(resolved)) {
+            throw new IllegalArgumentException("Texture is released or belongs to a different render backend.");
+        }
+        return resolved;
     }
 
     private static GlTexture asGlTexture(Texture texture) {
@@ -708,10 +594,6 @@ public final class OpenGlBackend implements RenderBackend {
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to load shader resource: " + name, exception);
         }
-    }
-
-    private record Batch(int firstVertex, int vertexCount, Rect clip, GlTexture texture,
-                         int stencilRef, MaskAction action, Paint paint) {
     }
 
 }

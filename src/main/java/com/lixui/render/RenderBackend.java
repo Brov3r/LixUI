@@ -20,6 +20,15 @@ public interface RenderBackend extends AutoCloseable {
     }
 
     /**
+     * Reports whether mesh gradients are sampled per fragment using local vertex positions.
+     *
+     * @return true for backends that accept transformed meshes with arbitrary gradient stops
+     */
+    default boolean supportsGradientMeshes() {
+        return false;
+    }
+
+    /**
      * Sets a pixel-for-pixel viewport where logical and framebuffer dimensions are equal.
      *
      * @param framebufferWidth target width in pixels

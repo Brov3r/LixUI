@@ -53,12 +53,22 @@ vec4 gradientColor(float position) {
 vec4 paintColor() {
     int type = int(uPaint[6].x);
     if (type == 0) {
-        return texture(uTexture, vUv) * vColor;
+        vec4 color = texture(uTexture, vUv) * vColor;
+        return vec4(color.rgb * color.a, color.a);
     }
-    vec2 delta = vUv - uPaint[0].xy;
-    vec2 axis = uPaint[0].zw - uPaint[0].xy;
+    vec4 geometry = uPaint[0];
+    vec4 magnitude = abs(geometry);
+    float scale = max(max(magnitude.x, magnitude.y), max(magnitude.z, magnitude.w));
+    float factor = scale > 1e18 ? 1e-21 : (scale < 1e-18 ? 1e21 : 1.0);
+    geometry *= factor;
+    vec2 delta = vUv * factor - geometry.xy;
+    vec2 axis = geometry.zw - geometry.xy;
     float position = type == 1 ? dot(delta, axis) / dot(axis, axis)
-                              : length(delta) / uPaint[0].z;
+                              : length(delta / geometry.z);
+    if ((uPaint[6].z > 0.0 && position < uPaint[5].x) ||
+        (uPaint[6].w > 0.0 && position >= uPaint[5].w)) {
+        discard;
+    }
     return gradientColor(position);
 }
 void main() {
@@ -71,5 +81,5 @@ void main() {
     if (alpha <= 0.0) {
         discard;
     }
-    fragColor = vec4(color.rgb * alpha, alpha);
+    fragColor = color * coverage;
 }

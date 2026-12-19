@@ -983,7 +983,7 @@ public final class RenderManager {
         } else if (backend.supportsAnalyticShapes() && ShapeCommand.supportsPaint(paint)) {
             drawList.shape(bounds, 0, false, paint, transform);
         } else {
-            drawMesh(tessellator.fillRect(bounds, paint));
+            drawMesh(tessellator.fillRect(bounds, meshPaint(paint)), paint);
         }
     }
 
@@ -1011,7 +1011,7 @@ public final class RenderManager {
         } else if (backend.supportsAnalyticShapes() && ShapeCommand.supportsPaint(paint)) {
             drawList.shape(bounds, radius, false, paint, transform);
         } else {
-            drawMesh(tessellator.fillRoundedRect(bounds, radius, paint));
+            drawMesh(tessellator.fillRoundedRect(bounds, radius, meshPaint(paint)), paint);
         }
     }
 
@@ -1050,7 +1050,7 @@ public final class RenderManager {
             target.shape(new Rect(center.x() - radiusX, center.y() - radiusY, radiusX * 2, radiusY * 2),
                     0, true, paint, currentTransform());
         } else {
-            drawMesh(tessellator.fillEllipse(center, radiusX, radiusY, paint));
+            drawMesh(tessellator.fillEllipse(center, radiusX, radiusY, meshPaint(paint)), paint);
         }
     }
 
@@ -1075,7 +1075,7 @@ public final class RenderManager {
         paint = applyOpacity(paint);
         ShapeTessellator.validateArc(center, radiusX, radiusY, startAngle, sweepAngle);
         drawMesh(tessellator.fillArc(
-                center, radiusX, radiusY, startAngle, sweepAngle, paint));
+                center, radiusX, radiusY, startAngle, sweepAngle, meshPaint(paint)), paint);
     }
 
     /**
@@ -1102,7 +1102,7 @@ public final class RenderManager {
         ShapeTessellator.validateRingSector(center, innerRadius, outerRadius,
                 startAngle, sweepAngle);
         drawMesh(tessellator.fillRingSector(center, innerRadius, outerRadius,
-                startAngle, sweepAngle, paint));
+                startAngle, sweepAngle, meshPaint(paint)), paint);
     }
 
     /**
@@ -1119,7 +1119,7 @@ public final class RenderManager {
         Objects.requireNonNull(points, "points");
         Objects.requireNonNull(paint, "paint");
         paint = applyOpacity(paint);
-        drawMesh(tessellator.fillPolygon(points, paint));
+        drawMesh(tessellator.fillPolygon(points, meshPaint(paint)), paint);
     }
 
     /**
@@ -1137,7 +1137,7 @@ public final class RenderManager {
         Objects.requireNonNull(paint, "paint");
         paint = applyOpacity(paint);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokeRect(bounds, width, paint));
+        drawMesh(tessellator.strokeRect(bounds, width, meshPaint(paint)), paint);
     }
 
     /**
@@ -1157,7 +1157,7 @@ public final class RenderManager {
         paint = applyOpacity(paint);
         ShapeTessellator.validateRadius(radius);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokeRoundedRect(bounds, radius, width, paint));
+        drawMesh(tessellator.strokeRoundedRect(bounds, radius, width, meshPaint(paint)), paint);
     }
 
     /**
@@ -1177,7 +1177,7 @@ public final class RenderManager {
         Objects.requireNonNull(paint, "paint");
         paint = applyOpacity(paint);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokeLine(start, end, width, paint));
+        drawMesh(tessellator.strokeLine(start, end, width, meshPaint(paint)), paint);
     }
 
     /**
@@ -1213,7 +1213,7 @@ public final class RenderManager {
         paint = applyOpacity(paint);
         ShapeTessellator.validateEllipse(center, radiusX, radiusY);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokeEllipse(center, radiusX, radiusY, width, paint));
+        drawMesh(tessellator.strokeEllipse(center, radiusX, radiusY, width, meshPaint(paint)), paint);
     }
 
     /**
@@ -1239,7 +1239,7 @@ public final class RenderManager {
         ShapeTessellator.validateArc(center, radiusX, radiusY, startAngle, sweepAngle);
         ShapeTessellator.validateWidth(width);
         drawMesh(tessellator.strokeArc(
-                center, radiusX, radiusY, startAngle, sweepAngle, width, paint));
+                center, radiusX, radiusY, startAngle, sweepAngle, width, meshPaint(paint)), paint);
     }
 
     /**
@@ -1257,7 +1257,7 @@ public final class RenderManager {
         Objects.requireNonNull(paint, "paint");
         paint = applyOpacity(paint);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokePolyline(points, width, paint));
+        drawMesh(tessellator.strokePolyline(points, width, meshPaint(paint)), paint);
     }
 
     /**
@@ -1275,7 +1275,7 @@ public final class RenderManager {
         Objects.requireNonNull(paint, "paint");
         paint = applyOpacity(paint);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokePolygon(points, width, paint));
+        drawMesh(tessellator.strokePolygon(points, width, meshPaint(paint)), paint);
     }
 
     /**
@@ -1509,6 +1509,18 @@ public final class RenderManager {
 
     private void drawMesh(List<MeshVertex> vertices) {
         list().meshOwned(transformVertices(vertices));
+    }
+
+    private Paint meshPaint(Paint paint) {
+        return !(paint instanceof Paint.Solid) && backend.supportsGradientMeshes() ? MASK_PAINT : paint;
+    }
+
+    private void drawMesh(List<MeshVertex> vertices, Paint paint) {
+        if (!(paint instanceof Paint.Solid) && backend.supportsGradientMeshes()) {
+            list().gradientMesh(vertices, paint, currentTransform());
+        } else {
+            drawMesh(vertices);
+        }
     }
 
     private Color applyOpacity(Color color) {
