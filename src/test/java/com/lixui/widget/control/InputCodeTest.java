@@ -33,6 +33,39 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InputCodeTest {
+    @Test
+    void foldsPreserveSourceOffsetsAndSearchRevealsHiddenText() {
+        String raw = "{\n  \"}\";\n  value\n}\nnext";
+        InputCode code = new InputCode(raw);
+        assertTrue(code.toggleFold(0));
+        assertEquals("{…}\nnext", code.displayText());
+        assertEquals(raw, code.text());
+        assertEquals(raw.indexOf("next"), code.rawIndexForDisplay(4));
+        assertEquals(4, code.displayIndexForRaw(raw.indexOf("next")));
+        assertTrue(code.findNext("value"));
+        assertEquals(raw, code.displayText());
+        assertEquals(raw.indexOf("value"), code.selectionStart());
+        assertEquals(5, code.selectionEnd() - code.selectionStart());
+    }
+
+    @Test
+    void completionAndReplacementRespectUndoAndDiagnosticLifetime() {
+        InputCode code = new InputCode("widget wid");
+        code.setCompletions(List.of("widget", "width"));
+        assertEquals(List.of("widget", "width"), code.suggestions());
+        assertTrue(code.complete("widget"));
+        InputCode.Diagnostic error = new InputCode.Diagnostic(0, 6, "Unknown name", Color.WHITE);
+        code.setDiagnostics(List.of(error));
+        assertEquals(error, code.diagnosticAt(2));
+        assertEquals(2, code.replaceAll("widget", "view"));
+        assertEquals("view view", code.text());
+        assertTrue(code.diagnosticAt(2) == null);
+        code.onKeyPressed(Key.Z, new Modifiers(false, true, false, false), false);
+        assertEquals("widget widget", code.text());
+        code.setReadOnly(true);
+        assertEquals(0, code.replaceAll("widget", "ignored"));
+    }
+
     private static final Viewport VIEWPORT = TestViewports.LOGICAL;
     private static final Rect CODE_BOUNDS = new Rect(0, 0, 360, 200);
 

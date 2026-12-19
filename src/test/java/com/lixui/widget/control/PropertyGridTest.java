@@ -1,6 +1,8 @@
 package com.lixui.widget.control;
 
 import com.lixui.geometry.Rect;
+import com.lixui.graphics.Color;
+import com.lixui.text.HorizontalAlignment;
 import com.lixui.input.InputState;
 import com.lixui.render.Viewport;
 import com.lixui.text.Font;
@@ -24,6 +26,37 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PropertyGridTest {
+    @Test
+    void typedEditorsPropagateAndResetEachCompositeOnce() {
+        PropertyGrid grid = new PropertyGrid();
+        var tint = grid.addColor("color", "Tint", "Style", Color.WHITE);
+        var align = grid.addEnum("align", "Align", "Style", HorizontalAlignment.LEFT);
+        var vector = grid.addVector("pos", "Offset", "Style", 1, 2, 3);
+        record User(String name) {
+        }
+        var user = grid.addObject("user", "User", "Style", nested -> {
+            var name = nested.addText("name", "Name", "Profile", "Ada");
+            return () -> new User(name.value());
+        }, (nested, value) -> ((PropertyGrid.TextProperty) nested.properties().getFirst()).setText(value.name()));
+        List<String> changes = new ArrayList<>();
+        grid.setOnValueChange(p -> changes.add(p.key()));
+        ((ColorPicker) tint.editor()).setColor(Color.BLACK);
+        ((Dropdown) align.editor()).setSelectedIndex(HorizontalAlignment.RIGHT.ordinal());
+        ((NumberStepper) vector.editor().children().get(1)).setValue(8);
+        var nested = (PropertyGrid) user.editor();
+        ((Input) nested.properties().getFirst().editor()).setText("Max");
+        assertEquals(new User("Max"), user.value());
+        assertEquals(List.of(1.0, 8.0, 3.0), vector.value());
+        assertEquals(HorizontalAlignment.RIGHT, align.value());
+        assertEquals(Color.BLACK, tint.value());
+        assertEquals(List.of("color", "align", "pos", "user"), changes);
+        changes.clear();
+        grid.reset();
+        assertEquals(List.of("color", "align", "pos", "user"), changes);
+        assertEquals("Ada", nested.properties().getFirst().value());
+        assertEquals(List.of(1.0, 2.0, 3.0), vector.value());
+    }
+
     private static final Viewport VIEWPORT = TestViewports.LOGICAL;
 
     @Test

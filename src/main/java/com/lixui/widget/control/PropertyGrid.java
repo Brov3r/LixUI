@@ -2,6 +2,7 @@ package com.lixui.widget.control;
 
 import com.lixui.geometry.Rect;
 import com.lixui.geometry.Size;
+import com.lixui.graphics.Color;
 import com.lixui.text.FontStyle;
 import com.lixui.text.TextOverflow;
 import com.lixui.widget.LayoutConstraints;
@@ -18,7 +19,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A scrollable grid of typed property editors grouped into sections.
@@ -149,6 +153,119 @@ public class PropertyGrid extends Widget {
                                           List<String> options, int selectedIndex) {
         return register(new SelectProperty(this, requireKey(key), label, section, options,
                 selectedIndex));
+    }
+
+    /**
+     * Adds an editor for a non-null immutable value. The editor must report user edits through
+     * the supplied listener and accept programmatic updates through the writer.
+     *
+     * @param <T> application value type
+     * @param key unique property key
+     * @param label visible field name
+     * @param section section title
+     * @param initial initial and reset value
+     * @param editor unattached widget
+     * @param write updates the widget from the model
+     * @param listen installs a callback for widget edits
+     * @return property bound to the widget
+     */
+    public final <T> TypedProperty<T> addCustom(String key, String label, String section, T initial,
+                                               Widget editor, Consumer<T> write, Consumer<Consumer<T>> listen) {
+        return register(new TypedProperty<>(this, requireKey(key), label, section, initial, editor, write, listen));
+    }
+
+    /**
+     * Adds an RGBA color picker.
+     *
+     * @param key unique property key
+     * @param label visible field name
+     * @param section section title
+     * @param initial initial and reset color
+     * @return color property
+     */
+    public final TypedProperty<Color> addColor(String key, String label, String section, Color initial) {
+        ColorPicker picker = new ColorPicker(initial);
+        return addCustom(key, label, section, initial, picker, picker::setColor, picker::setOnChange);
+    }
+
+    /**
+     * Adds a dropdown in enum declaration order.
+     *
+     * @param <E> enum type
+     * @param key unique property key
+     * @param label visible field name
+     * @param section section title
+     * @param initial initially selected constant
+     * @return enum property
+     */
+    public final <E extends Enum<E>> TypedProperty<E> addEnum(String key, String label, String section, E initial) {
+        E[] constants = initial.getDeclaringClass().getEnumConstants();
+        Dropdown dropdown = new Dropdown();
+        for (E option : constants) {
+            dropdown.addOption(option.name());
+        }
+        return addCustom(key, label, section, initial, dropdown, value -> dropdown.setSelectedIndex(value.ordinal()),
+                change -> dropdown.setOnChange(option -> {
+                    if (dropdown.selectedIndex() >= 0) {
+                        change.accept(constants[dropdown.selectedIndex()]);
+                    }
+                }));
+    }
+
+    /**
+     * Adds a vector of two to four numeric components with three decimal places.
+     *
+     * @param key unique property key
+     * @param label visible field name
+     * @param section section title
+     * @param initial component values in axis order
+     * @return property containing a snapshot of all components
+     * @throws IllegalArgumentException if the dimension or a component is invalid
+     */
+    public final TypedProperty<List<Double>> addVector(String key, String label, String section, double... initial) {
+        if (initial.length < 2 || initial.length > 4) {
+            throw new IllegalArgumentException("Expected two to four components.");
+        }
+        VBox box = new VBox();
+        List<NumberStepper> fields = new ArrayList<>();
+        for (double component : initial) {
+            NumberStepper field = new NumberStepper();
+            field.setRange(-Double.MAX_VALUE, Double.MAX_VALUE);
+            field.setDecimals(3);
+            field.setValue(component);
+            box.add(field);
+            fields.add(field);
+        }
+        Supplier<List<Double>> read = () -> fields.stream().map(NumberStepper::value).toList();
+        return addCustom(key, label, section, read.get(), box, values -> {
+            if (values.size() != fields.size() || values.stream().anyMatch(v -> !Double.isFinite(v))) {
+                throw new IllegalArgumentException("Invalid vector.");
+            }
+            for (int i = 0; i < fields.size(); i++) {
+                fields.get(i).setValue(values.get(i));
+            }
+        }, change -> fields.forEach(field -> field.setOnValueChange(value -> change.accept(read.get()))));
+    }
+
+    /**
+     * Embeds an object editor. The builder registers fields on a fresh grid and returns a
+     * supplier that constructs a new object from their current values.
+     *
+     * @param <T> immutable object type
+     * @param key unique property key
+     * @param label visible field name
+     * @param section section title
+     * @param build field registration and object reader
+     * @param write copies an object into the nested fields
+     * @return property updated after each nested edit
+     */
+    public final <T> TypedProperty<T> addObject(String key, String label, String section,
+                                              Function<PropertyGrid, Supplier<T>> build,
+                                              BiConsumer<PropertyGrid, T> write) {
+        PropertyGrid nested = new PropertyGrid();
+        Supplier<T> read = build.apply(nested);
+        return addCustom(key, label, section, read.get(), nested, value -> write.accept(nested, value),
+                change -> nested.setOnValueChange(field -> change.accept(read.get())));
     }
 
     /**
@@ -304,6 +421,9 @@ public class PropertyGrid extends Widget {
     }
 
     private void notifyChange(Property<?> property) {
+        if (!silent) {
+            valueChanged(property);
+        }
         if (!silent && onValueChange != null) {
             onValueChange.accept(property);
         }
@@ -665,6 +785,88 @@ public class PropertyGrid extends Widget {
             }
             value = defaultValue();
             applyValueToEditor();
+            return true;
+        }
+    }
+
+    /**
+     * Property backed by a custom widget and a pair of conversion callbacks.
+     *
+     * @param <T> immutable model type
+     */
+    public static final class TypedProperty<T> extends Property<T> {
+        private final Widget widget;
+        private final Consumer<T> write;
+        private final Consumer<Consumer<T>> listen;
+        private T value;
+
+        private TypedProperty(PropertyGrid grid, String key, String label, String section, T initial,
+                              Widget widget, Consumer<T> write, Consumer<Consumer<T>> listen) {
+            super(grid, key, label, section, Objects.requireNonNull(initial));
+            this.widget = Objects.requireNonNull(widget);
+            this.write = Objects.requireNonNull(write);
+            this.listen = Objects.requireNonNull(listen);
+            value = initial;
+        }
+
+        /**
+         * Reads the current model value.
+         *
+         * @return last accepted value
+         */
+        @Override
+        public T value() {
+            return value;
+        }
+
+        /**
+         * Updates the editor and reports an actual change once.
+         *
+         * @param next non-null value accepted by the editor
+         * @throws NullPointerException if the value is null
+         */
+        public void setValue(T next) {
+            if (!Objects.requireNonNull(next).equals(value)) {
+                runSilently(() -> write.accept(next));
+                value = next;
+                notifyChanged();
+            }
+        }
+
+        /**
+         * Initializes the custom widget and subscribes to edits.
+         *
+         * @return configured editor
+         */
+        @Override
+        protected Widget createEditor() {
+            applyValueToEditor();
+            listen.accept(next -> {
+                if (!isSilent() && !Objects.requireNonNull(next).equals(value)) {
+                    value = next;
+                    notifyChanged();
+                }
+            });
+            return widget;
+        }
+
+        /** Synchronizes the editor without recursive notifications. */
+        @Override
+        protected void applyValueToEditor() {
+            runSilently(() -> write.accept(value));
+        }
+
+        /**
+         * Restores the initial value.
+         *
+         * @return true if the property changed
+         */
+        @Override
+        protected boolean resetValue() {
+            if (value.equals(defaultValue())) {
+                return false;
+            }
+            setValue(defaultValue());
             return true;
         }
     }

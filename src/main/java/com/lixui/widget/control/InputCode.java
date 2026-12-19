@@ -157,6 +157,252 @@ public class InputCode extends InputArea {
     private boolean lineNumberClick = true;
     private boolean highlightCurrentLineNumber = true;
     private boolean bracketHighlight = true;
+    private final CodeFolds folds = new CodeFolds();
+    private List<Diagnostic> diagnostics = List.of();
+    private List<String> completions = List.of();
+    private String search = "";
+
+    /**
+     * A source diagnostic underlined in the editor until the next edit.
+     *
+     * @param start inclusive UTF-16 offset
+     * @param end exclusive UTF-16 offset
+     * @param message description supplied by the host
+     * @param color underline color
+     */
+    public record Diagnostic(int start, int end, String message, Color color) {
+        /**
+         * Validates an annotation before it is associated with a document.
+         *
+         * @param start first affected offset
+         * @param end offset after the range
+         * @param message diagnostic description
+         * @param color underline tint
+         * @throws IllegalArgumentException if the range is empty, reversed or negative
+         * @throws NullPointerException if the description or tint is null
+         */
+        public Diagnostic {
+            if (start < 0 || end <= start) {
+                throw new IllegalArgumentException("Invalid diagnostic range.");
+            }
+            Objects.requireNonNull(message);
+            Objects.requireNonNull(color);
+        }
+    }
+
+    /**
+     * Replaces the diagnostics for the current text.
+     *
+     * @param diagnostics host-provided annotations
+     * @throws NullPointerException if the collection or an entry is null
+     * @throws IllegalArgumentException if a range exceeds the document
+     */
+    public final void setDiagnostics(Collection<Diagnostic> diagnostics) {
+        List<Diagnostic> copy = List.copyOf(diagnostics);
+        if (copy.stream().anyMatch(d -> d.end() > rawText().length())) {
+            throw new IllegalArgumentException("Diagnostic outside document.");
+        }
+        this.diagnostics = copy;
+        invalidatePaint();
+    }
+
+    /**
+     * Looks up the first message covering an offset.
+     *
+     * @param index UTF-16 offset in the source
+     * @return matching diagnostic or null
+     */
+    public final Diagnostic diagnosticAt(int index) {
+        for (Diagnostic diagnostic : diagnostics) {
+            if (diagnostic.start() <= index && index < diagnostic.end()) {
+                return diagnostic;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Toggles a multiline bracket pair at or immediately before an offset.
+     * Ctrl+Shift+[ toggles at the caret; Ctrl+Shift+] expands all blocks.
+     *
+     * @param offset UTF-16 source offset
+     * @return true if the displayed block changed
+     */
+    public final boolean toggleFold(int offset) {
+        String raw = rawText();
+        if (offset < 0 || offset > raw.length() || composing() || isSecret() || mask() != null) {
+            return false;
+        }
+        int[] pair = findMatchingBrackets(raw, offset);
+        if (pair == null) {
+            return false;
+        }
+        int start = Math.min(pair[0], pair[1]) + 1;
+        int end = Math.max(pair[0], pair[1]);
+        if (!folds.toggle(raw, start, end)) {
+            return false;
+        }
+        if (caretIndex() > start && caretIndex() < end) {
+            setCaretIndex(start);
+        }
+        invalidateMeasure();
+        return true;
+    }
+
+    /** Reveals every hidden block without modifying the source or edit history. */
+    public final void unfoldAll() {
+        folds.clear();
+        invalidateMeasure();
+    }
+
+    private boolean folded() {
+        return folds.active(rawText()) && !composing() && !isSecret() && mask() == null;
+    }
+
+    /**
+     * Projects hidden blocks to ellipses outside composition.
+     *
+     * @return visible editor text
+     */
+    @Override
+    protected final String displayText() {
+        return folded() ? folds.display() : super.displayText();
+    }
+
+    /**
+     * Converts a source position to the folded display.
+     *
+     * @param rawIndex source offset
+     * @return display offset, at the ellipsis for hidden positions
+     */
+    @Override
+    protected final int displayIndexForRaw(int rawIndex) {
+        int index = super.displayIndexForRaw(rawIndex);
+        return folded() ? folds.toDisplay(index) : index;
+    }
+
+    /**
+     * Maps pointer and navigation positions back to the full document.
+     *
+     * @param displayIndex visible text offset
+     * @return source offset
+     */
+    @Override
+    protected final int rawIndexForDisplay(int displayIndex) {
+        return folded() ? folds.toRaw(Math.clamp(displayIndex, 0, folds.display().length()))
+                : super.rawIndexForDisplay(displayIndex);
+    }
+
+    /** Discards annotations and fold ranges tied to the previous source. */
+    @Override
+    void invalidateDocument() {
+        folds.clear();
+        diagnostics = List.of();
+    }
+
+    /**
+     * Selects the next literal occurrence after the selection, wrapping at the end.
+     * F3 repeats the last search.
+     *
+     * @param query case-sensitive search text
+     * @return true if a match was selected
+     * @throws NullPointerException if the query is null
+     */
+    public final boolean findNext(String query) {
+        search = Objects.requireNonNull(query);
+        if (query.isEmpty() || isSecret()) {
+            return false;
+        }
+        int at = rawText().indexOf(query, selectionEnd());
+        if (at < 0) {
+            at = rawText().indexOf(query);
+        }
+        if (at < 0) {
+            return false;
+        }
+        unfoldAll();
+        setSelection(at, at + query.length());
+        return true;
+    }
+
+    /**
+     * Replaces nonoverlapping literal matches as a single undoable edit.
+     *
+     * @param query nonempty case-sensitive search string
+     * @param replacement literal replacement text
+     * @return number of replacements, zero if unchanged or rejected by input constraints
+     * @throws NullPointerException if either argument is null
+     */
+    public final int replaceAll(String query, String replacement) {
+        Objects.requireNonNull(replacement);
+        if (query.isEmpty() || query.equals(replacement) || isReadOnly() || !isEnabled() || composing()) {
+            return 0;
+        }
+        String raw = rawText();
+        int count = 0;
+        for (int i = raw.indexOf(query); i >= 0; i = raw.indexOf(query, i + query.length())) {
+            count++;
+        }
+        if (count > 0) {
+            String next = raw.replace(query, replacement);
+            replaceValue(next, caretIndex(), caretIndex());
+            if (!rawText().equals(next)) {
+                return 0;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Supplies host identifiers for Ctrl+Space completion in addition to syntax keywords.
+     *
+     * @param words candidate identifiers
+     * @throws NullPointerException if the collection or a word is null
+     */
+    public final void setCompletions(Collection<String> words) {
+        completions = List.copyOf(words);
+    }
+
+    private int prefixStart() {
+        int index = caretIndex();
+        while (index > 0 && Character.isJavaIdentifierPart(rawText().codePointBefore(index))) {
+            index -= Character.charCount(rawText().codePointBefore(index));
+        }
+        return index;
+    }
+
+    /**
+     * Lists completions matching the identifier before the caret.
+     *
+     * @return sorted unique extensions of the current prefix
+     */
+    public final List<String> suggestions() {
+        if (isSecret() || hasSelection() || composing()) {
+            return List.of();
+        }
+        String prefix = rawText().substring(prefixStart(), caretIndex());
+        Set<String> words = new LinkedHashSet<>(completions);
+        words.addAll(keywords);
+        return words.stream().filter(word -> word.startsWith(prefix) && !word.equals(prefix)).sorted().toList();
+    }
+
+    /**
+     * Inserts the suffix of a completion at the caret as one edit.
+     *
+     * @param word chosen identifier
+     * @return true when the completion was applied
+     * @throws NullPointerException if the word is null
+     */
+    public final boolean complete(String word) {
+        Objects.requireNonNull(word);
+        if (!suggestions().contains(word) || isReadOnly() || !isEnabled()) {
+            return false;
+        }
+        int start = prefixStart();
+        String updated = rawText().substring(0, start) + word + rawText().substring(caretIndex());
+        replaceValue(updated, start + word.length(), start + word.length());
+        return updated.equals(rawText());
+    }
     private boolean indentGuides = true;
     private boolean tabInsertsIndentation = true;
     private boolean useSpacesForTabs = true;
@@ -692,6 +938,31 @@ public class InputCode extends InputArea {
             return false;
         }
         boolean command = modifiers.superKey() || (modifiers.control() && !modifiers.alt());
+        if (key == Key.F3 && !search.isEmpty()) {
+            return findNext(search);
+        }
+        if (command && key == Key.F && hasSelection() && !isSecret()) {
+            return findNext(rawText().substring(selectionStart(), selectionEnd()));
+        }
+        if (command && key == Key.SPACE && !isReadOnly()) {
+            List<String> choices = suggestions();
+            return !choices.isEmpty() && complete(choices.getFirst());
+        }
+        if (command && modifiers.shift() && key == Key.LEFT_BRACKET) {
+            return toggleFold(caretIndex());
+        }
+        if (command && modifiers.shift() && key == Key.RIGHT_BRACKET) {
+            unfoldAll();
+            return true;
+        }
+        if (folded() && (key == Key.LEFT || key == Key.RIGHT) && !command && !hasSelection()) {
+            int next = displayIndexForRaw(caretIndex()) + (key == Key.RIGHT ? 1 : -1);
+            int target = rawIndexForDisplay(next);
+            if (Math.abs(target - caretIndex()) > 1) {
+                moveCaret(target, modifiers.shift());
+                return true;
+            }
+        }
         if (key == Key.SLASH && command && !modifiers.shift()) {
             return toggleLineComment();
         }
@@ -844,6 +1115,13 @@ public class InputCode extends InputArea {
         }
         if (bracketHighlight) {
             drawBracketHighlight(renderer, layout, textLeft, textTop, theme);
+        }
+        if (!composing() && !isSecret()) {
+            for (Diagnostic d : diagnostics) {
+                for (Rect r : layout.selectionRects(displayIndexForRaw(d.start()), displayIndexForRaw(d.end()))) {
+                    renderer.rect(new Rect(textLeft + r.x(), textTop + r.bottom() - 2, r.width(), 2), d.color());
+                }
+            }
         }
     }
 
@@ -1154,7 +1432,8 @@ public class InputCode extends InputArea {
         renderer.withClip(clip, () -> {
             for (int index = visible[0]; index < visible[1]; index++) {
                 TextLine line = layout.lines().get(index);
-                String number = Integer.toString(index + 1);
+                int skipped = folded() ? folds.hiddenLinesBefore(rawIndexForDisplay(line.start())) : 0;
+                String number = Integer.toString(index + 1 + skipped);
                 boolean active = isFocused() && index == currentLine;
                 if (active && marker != null) {
                     float width = font.measure(number).width();
