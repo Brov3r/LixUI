@@ -50,6 +50,31 @@ class TransformTest {
     }
 
     @Test
+    void rotatesInThreeDimensionsBeforeProjectingOntoTheUiPlane() {
+        float quarter = (float) (Math.PI / 2);
+        Point pivot = new Point(20, 10);
+        Transform combined = Transform.rotationXYZ(quarter, quarter, 0).around(pivot);
+        assertEquals(pivot, combined.apply(pivot));
+        assertEquals(new Point(24, 10), combined.apply(25, 14));
+        assertEquals(new Point(0, 4), Transform.IDENTITY.rotateXYZ(0, quarter, 0).apply(5, 4));
+        assertEquals(new Point(5, 0), Transform.rotationXYZ(quarter, 0, 0).apply(5, 4));
+        assertEquals(Transform.rotation(0.7f), Transform.rotationXYZ(0, 0, 0.7f));
+        Point tilted = Transform.rotationXYZ(quarter / 2, quarter / 2, quarter).apply(0, 2);
+        assertEquals(-Math.sqrt(2), tilted.x(), EPSILON);
+        assertEquals(1, tilted.y(), EPSILON);
+        assertThrows(IllegalArgumentException.class, () -> Transform.rotationXYZ(Float.NaN, 0, 0));
+    }
+
+    @Test
+    void avoidsOverflowWhenIntermediateProductsCancel() {
+        float large = Float.MAX_VALUE;
+        Transform transform = new Transform(large, -large, 5, 0, 1, 0);
+        assertEquals(new Point(5, 2), transform.apply(2, 2));
+        assertEquals(5, transform.multiply(Transform.translation(2, 2)).m02());
+        assertEquals(new Point(0, 0), new Point(large, 0).lerp(new Point(-large, 0), 0.5f));
+    }
+
+    @Test
     void rejectsInvalidComponentsAndNulls() {
         assertThrows(IllegalArgumentException.class,
                 () -> new Transform(Float.NaN, 0, 0, 0, 1, 0));

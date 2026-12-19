@@ -65,6 +65,10 @@ public record Point(float x, float y) {
         if (!Float.isFinite(t)) {
             throw new IllegalArgumentException("Interpolation factor must be finite.");
         }
-        return new Point(x + (other.x - x) * t, y + (other.y - y) * t);
+        if (t == 1) {
+            return other;
+        }
+        return new Point((float) (x + ((double) other.x - x) * t),
+                (float) (y + ((double) other.y - y) * t));
     }
 }
