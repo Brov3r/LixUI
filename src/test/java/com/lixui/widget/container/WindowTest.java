@@ -34,6 +34,29 @@ class WindowTest {
     private static final Rect WINDOW_BOUNDS = new Rect(10, 10, 300, 240);
 
     @Test
+    void snapsToViewportAndAdjacentWindowAndRestoresExpandedGeometry() {
+        try (WidgetManager ui = new WidgetManager(new InputState(), new TestBackend())) {
+            ui.resize(VIEWPORT);
+            Window other = createWindow(ui);
+            other.setPosition(400, 20);
+            Window window = createWindow(ui);
+            window.setBounds(WINDOW_BOUNDS);
+            window.setSnapDistance(8);
+            ui.layout();
+            ui.handle(new PointerPressed(30, 20, MouseButton.LEFT, Modifiers.NONE));
+            ui.handle(new PointerMoved(116, 14));
+            ui.handle(new PointerReleased(116, 14, MouseButton.LEFT, Modifiers.NONE));
+            assertEquals(new Rect(100, 0, 300, 240), window.bounds());
+            window.setCollapsed(true);
+            Window restored = new Window();
+            restored.restorePlacement(window.savePlacement());
+            assertTrue(restored.isCollapsed());
+            restored.setCollapsed(false);
+            assertEquals(new Rect(100, 0, 300, 240), restored.bounds());
+        }
+    }
+
+    @Test
     void sharesIconsAtDisplayResolutionAndReleasesTheLastReference() {
         TestBackend backend = new TestBackend();
         try (WidgetManager manager = new WidgetManager(new InputState(), backend)) {

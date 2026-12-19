@@ -196,6 +196,7 @@ public class SplitPanel extends LayoutContainer {
             throw new IllegalArgumentException("Divider position must be finite.");
         }
         this.dividerPosition = Math.clamp(dividerPosition, 0, 1);
+        invalidateLayout();
     }
 
     /**

@@ -157,6 +157,7 @@ public class TabPanel extends Panel {
             if (selected != null) {
                 strip.ensureVisible(selected);
             }
+            valueChanged(selected);
             if (onChange != null) {
                 onChange.accept(selected);
             }
@@ -242,6 +243,7 @@ public class TabPanel extends Panel {
         selected = tab;
         updateContentVisibility();
         strip.ensureVisible(tab);
+        valueChanged(tab);
         if (onChange != null) {
             onChange.accept(tab);
         }
@@ -622,6 +624,10 @@ public class TabPanel extends Panel {
         return strip.tabBounds(requireIndex(tab));
     }
 
+    boolean beginTabTransfer(Widget source, Tab tab, Modifiers modifiers) {
+        return false;
+    }
+
     Rect tabCloseBounds(Tab tab) {
         return strip.tabCloseBounds(requireIndex(tab));
     }
@@ -961,6 +967,7 @@ public class TabPanel extends Panel {
         private final TextTooltip titleTooltip = new TextTooltip();
         private Tab dragTab;
         private boolean dragging;
+        private boolean transferring;
         private float dragPointerX;
         private float dragPointerY;
         private int dragDirection;
@@ -1429,6 +1436,7 @@ public class TabPanel extends Panel {
                 return false;
             }
             dragging = true;
+            transferring = beginTabTransfer(this, dragTab, modifiers);
             dragPointerX = x;
             dragPointerY = y;
             dragDirection = dragEdgeDirection(x);
@@ -1449,6 +1457,10 @@ public class TabPanel extends Panel {
         protected boolean onDrag(float x, float y, MouseButton button, Modifiers modifiers) {
             if (!dragging || dragTab == null) {
                 return false;
+            }
+            if (transferring && !contains(x, y)) {
+                dragDirection = 0;
+                return true;
             }
             dragPointerX = x;
             dragPointerY = y;
@@ -1534,6 +1546,7 @@ public class TabPanel extends Panel {
         }
 
         private void clearDrag() {
+            transferring = false;
             dragTab = null;
             dragging = false;
             dragDirection = 0;

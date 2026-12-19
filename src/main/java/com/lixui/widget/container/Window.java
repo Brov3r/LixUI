@@ -84,6 +84,116 @@ public class Window extends ScrollPanel {
     private final AnimationSlot maximizeAnimation = new AnimationSlot();
     private final AnimationSlot recoveryAnimation = new AnimationSlot();
     private Runnable onClose;
+    private float snapDistance;
+
+    /**
+     * Portable placement in parent-relative logical units.
+     *
+     * @param bounds expanded bounds before maximizing
+     * @param maximized whether to fill the available area
+     * @param collapsed whether to show only the header
+     * @param pinned whether to auto-hide the body
+     */
+    public record Placement(Rect bounds, boolean maximized, boolean collapsed, boolean pinned) {
+        /**
+         * Validates a saved placement.
+         *
+         * @param bounds original expanded rectangle
+         * @param maximized full-area state
+         * @param collapsed header-only state
+         * @param pinned automatic collapse state
+         * @throws NullPointerException if bounds are null
+         */
+        public Placement {
+            Objects.requireNonNull(bounds, "bounds");
+        }
+    }
+
+    /**
+     * Captures geometry independently of unfinished maximize and collapse animations.
+     *
+     * @return placement suitable for application-managed persistence
+     */
+    public Placement savePlacement() {
+        Rect normal = maximized ? restoreBounds : bounds();
+        if (!maximized && (collapsed || heightAnimation.isActive())) {
+            normal = new Rect(normal.x(), normal.y(), normal.width(), expandedHeight);
+        }
+        return new Placement(normal, maximized, collapsed, pinned);
+    }
+
+    /**
+     * Restores a placement immediately, including before attachment.
+     *
+     * @param placement saved geometry and window state
+     * @throws NullPointerException if the placement is null
+     */
+    public void restorePlacement(Placement placement) {
+        Objects.requireNonNull(placement, "placement");
+        heightAnimation.cancel();
+        maximizeAnimation.cancel();
+        recoveryAnimation.cancel();
+        restoreBounds = placement.bounds();
+        expandedHeight = restoreBounds.height();
+        pinned = placement.pinned();
+        collapsed = placement.collapsed();
+        maximized = placement.maximized();
+        setBounds(collapsed ? new Rect(restoreBounds.x(), restoreBounds.y(), restoreBounds.width(), headerHeight)
+                : maximized && !availableArea().isEmpty() ? availableArea() : restoreBounds);
+        updateButtonIcons();
+        updateButtonVisibility();
+        updateResizeHandleVisibility();
+        invalidateLayout();
+    }
+
+    /**
+     * Snaps header drags to the parent edges and adjacent visible windows.
+     *
+     * @param distance threshold in logical units, zero disables snapping (default)
+     * @throws IllegalArgumentException if the threshold is negative or non-finite
+     */
+    public void setSnapDistance(float distance) {
+        if (!Float.isFinite(distance) || distance < 0) {
+            throw new IllegalArgumentException("Invalid snap distance.");
+        }
+        snapDistance = distance;
+    }
+
+    private Rect availableArea() {
+        if (parent() != null) {
+            return parent().localBounds();
+        }
+        return context() == null ? Rect.EMPTY : context().viewport();
+    }
+
+    private void dragTo(float x, float y) {
+        if (snapDistance == 0 || context() == null) {
+            setPosition(x, y);
+            return;
+        }
+        float w = bounds().width();
+        float h = bounds().height();
+        Rect area = availableArea();
+        float dx = nearest(area.x() - x, area.right() - w - x);
+        float dy = nearest(area.y() - y, area.bottom() - h - y);
+        for (Widget sibling : parent() == null ? context().topLevels() : parent().children()) {
+            if (sibling == this || !(sibling instanceof Window) || !sibling.isVisible()) {
+                continue;
+            }
+            Rect other = sibling.bounds();
+            if (y < other.bottom() && y + h > other.y()) {
+                dx = nearest(dx, nearest(other.right() - x, other.x() - w - x));
+            }
+            if (x < other.right() && x + w > other.x()) {
+                dy = nearest(dy, nearest(other.bottom() - y, other.y() - h - y));
+            }
+        }
+        setPosition(Math.abs(dx) <= snapDistance ? x + dx : x, Math.abs(dy) <= snapDistance ? y + dy : y);
+    }
+
+    private static float nearest(float a, float b) {
+        return Math.abs(a) <= Math.abs(b) ? a : b;
+    }
 
     /**
      * Creates an empty window.
@@ -423,7 +533,7 @@ public class Window extends ScrollPanel {
         if (!maximized && restoreBounds.isEmpty()) {
             return;
         }
-        Rect viewport = context() == null ? Rect.EMPTY : context().viewport();
+        Rect viewport = context() == null ? Rect.EMPTY : availableArea();
         if (maximized && viewport.isEmpty()) {
             return;
         }
@@ -609,7 +719,7 @@ public class Window extends ScrollPanel {
     @Override
     protected void onLayout() {
         if (context() != null && !maximizeAnimation.isActive()) {
-            Rect viewport = context().viewport();
+            Rect viewport = availableArea();
             if (!viewport.isEmpty()) {
                 if (maximized) {
                     setBounds(viewport);
@@ -934,7 +1044,7 @@ public class Window extends ScrollPanel {
             if (button != MouseButton.LEFT || !movable || maximized) {
                 return false;
             }
-            Window.this.setPosition(Window.this.bounds().x() + x - pressX,
+            dragTo(Window.this.bounds().x() + x - pressX,
                     Window.this.bounds().y() + y - pressY);
             return true;
         }
