@@ -28,7 +28,9 @@ import com.lixui.widget.Widget;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -83,6 +85,8 @@ public class Table extends Panel {
     private final List<Row> rows = new ArrayList<>();
     private List<Row> sortedRows;
     private List<Object> sortedKeys;
+    private boolean manualSortInvalidation;
+    private Comparator<Row> cachedComparator;
     private final Set<Row> selectedRows = new LinkedHashSet<>();
     private final IconSet sortIcons = new IconSet("arrow-up-04.svg", "arrow-down-04.svg");
     private final ScrollBar verticalBar = new ScrollBar(ScrollBar.Orientation.VERTICAL);
@@ -526,7 +530,8 @@ public class Table extends Panel {
     }
 
     /**
-     * Applies an explicit sort to a column.
+     * Applies an explicit sort to a column. By default numbers precede other key types in
+     * ascending order; remaining keys are grouped by class and strings ignore case.
      *
      * @param columnIndex zero-based column index
      * @param order sort direction
@@ -628,7 +633,15 @@ public class Table extends Panel {
         if (sortOrder == SortOrder.NONE || sortColumn < 0 || sortColumn >= columns.size()) {
             return rows;
         }
-        if (columns.get(sortColumn).comparator() != null) {
+        Comparator<Row> comparator = columns.get(sortColumn).comparator();
+        if (manualSortInvalidation) {
+            if (sortedRows == null || comparator != cachedComparator) {
+                sortedRows = sortRows();
+                cachedComparator = comparator;
+            }
+            return sortedRows;
+        }
+        if (comparator != null) {
             invalidateSortCache();
             return sortRows();
         }
@@ -687,9 +700,23 @@ public class Table extends Panel {
         return sorted;
     }
 
-    private void invalidateSortCache() {
+    /**
+     * Controls whether sorted rows can be reused without inspecting keys or calling the comparator.
+     * Structural and sort changes always refresh the order. The default is automatic key checking.
+     *
+     * @param manual true if the caller will call {@link #invalidateSortCache()} after editing
+     *               cells or changing external comparator state
+     */
+    public final void setManualSortInvalidation(boolean manual) {
+        manualSortInvalidation = manual;
+        invalidateSortCache();
+    }
+
+    /** Recomputes the row order on the next access to sorted rows. */
+    public final void invalidateSortCache() {
         sortedRows = null;
         sortedKeys = null;
+        cachedComparator = null;
     }
 
     /**
@@ -742,7 +769,7 @@ public class Table extends Panel {
     }
 
     /**
-     * Removes a column by reference.
+     * Removes a column by reference and its cell from each distinct row that has it.
      *
      * @param column column to remove
      * @return true when the column was present
@@ -755,6 +782,13 @@ public class Table extends Panel {
             return false;
         }
         columns.remove(index);
+        Set<Row> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Row row : rows) {
+            if (visited.add(row) && index < row.size()) {
+                row.cells.remove(index);
+            }
+        }
+        resizeColumn = -1;
         if (sortColumn == index) {
             clearSort();
         } else if (sortColumn > index) {
@@ -1136,7 +1170,9 @@ public class Table extends Panel {
         maximumScrollY = Math.max(0, rowsHeight - viewportHeight);
         scrollY = Math.clamp(scrollY, 0, maximumScrollY);
 
-        displayWidths = new float[columns.size()];
+        if (displayWidths.length != columns.size()) {
+            displayWidths = new float[columns.size()];
+        }
         float sum = 0;
         for (int index = 0; index < columns.size(); index++) {
             displayWidths[index] = columns.get(index).width();
@@ -1518,25 +1554,7 @@ public class Table extends Panel {
         if (comparator != null) {
             return comparator.compare(first, second);
         }
-        return compareValues(sortKey(first), sortKey(second));
-    }
-
-    @SuppressWarnings("unchecked")
-    private static int compareValues(Object first, Object second) {
-        if (first instanceof Number firstNumber && second instanceof Number secondNumber) {
-            return Double.compare(firstNumber.doubleValue(), secondNumber.doubleValue());
-        }
-        if (first instanceof String firstText && second instanceof String secondText) {
-            return firstText.compareToIgnoreCase(secondText);
-        }
-        if (first instanceof Comparable<?> comparable) {
-            try {
-                return ((Comparable<Object>) comparable).compareTo(second);
-            } catch (ClassCastException ignored) {
-                // Fall through to textual comparison for values of different types.
-            }
-        }
-        return String.valueOf(first).compareToIgnoreCase(String.valueOf(second));
+        return TableOrder.compare(sortKey(first), sortKey(second));
     }
 
     private int hoveredRow() {

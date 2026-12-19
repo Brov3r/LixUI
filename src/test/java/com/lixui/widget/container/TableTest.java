@@ -30,6 +30,58 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TableTest {
     @Test
+    void sortsNumbersPreciselyBeforeTextRegardlessOfInsertionOrder() {
+        Table table = new Table();
+        table.addColumn("Key");
+        table.addRow("11");
+        table.addRow("large").cell(0).setSortValue(9007199254740993L);
+        table.addRow("smaller").cell(0).setSortValue(9007199254740992L);
+        table.addRow("ten").cell(0).setSortValue(10);
+        table.addRow("two").cell(0).setSortValue(2.0);
+        table.setSort(0, Table.SortOrder.ASCENDING);
+        assertEquals(List.of("two", "ten", "smaller", "large", "11"), texts(table.displayedRows()));
+    }
+
+    @Test
+    void removingAColumnKeepsCellsAlignedAndSortsByTheSurvivingColumn() {
+        Table table = new Table();
+        Table.Column id = table.addColumn("ID");
+        table.addColumn("Name");
+        Table.Row anna = table.addRow("2", "Anna");
+        table.addRow("1", "Bob");
+        table.addRow(anna);
+        table.addRow(new Table.Row());
+        table.setSort(1, Table.SortOrder.ASCENDING);
+        assertTrue(table.removeColumn(id));
+        assertEquals(0, table.sortColumn());
+        assertEquals(List.of("Anna", "Anna", "Bob"), texts(table.displayedRows().subList(1, 4)));
+    }
+
+    @Test
+    void manualInvalidationReusesCustomOrderUntilInvalidated() {
+        Table table = new Table();
+        Table.Column column = table.addColumn("Value");
+        table.addRow("Beta");
+        table.addRow("Alpha");
+        int[] comparisons = {0};
+        column.setComparator((a, b) -> {
+            comparisons[0]++;
+            return a.cell(0).text().compareTo(b.cell(0).text());
+        });
+        table.setManualSortInvalidation(true);
+        table.setSort(0, Table.SortOrder.ASCENDING);
+        table.displayedRows();
+        int count = comparisons[0];
+        assertEquals(List.of("Alpha", "Beta"), texts(table.displayedRows()));
+        assertEquals(count, comparisons[0]);
+        table.invalidateSortCache();
+        table.displayedRows();
+        assertTrue(comparisons[0] > count);
+        table.addRow("Abc");
+        assertEquals("Abc", table.displayedRows().getFirst().cell(0).text());
+    }
+
+    @Test
     void rejectsInvalidConfiguration() {
         Table table = new Table();
 
