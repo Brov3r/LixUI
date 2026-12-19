@@ -17,18 +17,26 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.DoubleBuffer;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 
 /**
  * A GLFW input adapter that translates callbacks into backend-neutral {@link InputState} events.
- * Existing callbacks installed by the host are chained and restored on {@link #close()}.
+ * Existing callbacks installed by the host are chained and restored on {@link #close()} unless
+ * the host has since replaced them. Close adapters on one window in reverse installation order.
+ * The host must stop chaining through an adapter's callbacks before closing it.
  * Pointer coordinates are reported in logical UI units, matching the window content size.
  * The adapter must be closed before its window is destroyed, on the thread that owns the GLFW
  * event loop.
  */
 public final class GlfwInput implements AutoCloseable {
+    // GLFW callback installation and removal are confined to the event thread.
+    private static final Map<Long, GlfwInput> ACTIVE = new HashMap<>();
     private final long window;
     private final InputState input;
+    private GlfwInput previousAdapter;
     private GLFWCursorPosCallback cursorPosCallback;
     private GLFWMouseButtonCallback mouseButtonCallback;
     private GLFWScrollCallback scrollCallback;
@@ -70,6 +78,7 @@ public final class GlfwInput implements AutoCloseable {
             throw new IllegalArgumentException("Window handle must not be null.");
         }
         GlfwInput adapter = new GlfwInput(window, input);
+        adapter.previousAdapter = ACTIVE.put(window, adapter);
         try {
             adapter.attach();
             return adapter;
@@ -80,36 +89,50 @@ public final class GlfwInput implements AutoCloseable {
     }
 
     /**
-     * Restores the callbacks that were installed before this adapter and releases its callbacks.
+     * Restores callbacks still owned by this adapter and releases their native resources.
+     * A later host replacement or removal is preserved.
+     *
+     * @throws IllegalStateException if another adapter on this window must be closed first
      */
     @Override
     public void close() {
         if (closed) {
             return;
         }
+        if (ACTIVE.get(window) != this) {
+            throw new IllegalStateException("Close GLFW input adapters in reverse installation order.");
+        }
+        if (previousAdapter == null) {
+            ACTIVE.remove(window);
+        } else {
+            ACTIVE.put(window, previousAdapter);
+            previousAdapter = null;
+        }
         closed = true;
         // Restore only the callbacks that replaced a host callback; a failed installation must not
         // clear host callbacks that were never touched.
         if (installedCallbacks > 0) {
-            GLFW.glfwSetCursorPosCallback(window, previousCursorPos);
+            restore(cursorPosCallback, previousCursorPos, value -> GLFW.glfwSetCursorPosCallback(window, value));
         }
         if (installedCallbacks > 1) {
-            GLFW.glfwSetMouseButtonCallback(window, previousMouseButton);
+            restore(mouseButtonCallback, previousMouseButton,
+                    value -> GLFW.glfwSetMouseButtonCallback(window, value));
         }
         if (installedCallbacks > 2) {
-            GLFW.glfwSetScrollCallback(window, previousScroll);
+            restore(scrollCallback, previousScroll, value -> GLFW.glfwSetScrollCallback(window, value));
         }
         if (installedCallbacks > 3) {
-            GLFW.glfwSetKeyCallback(window, previousKey);
+            restore(keyCallback, previousKey, value -> GLFW.glfwSetKeyCallback(window, value));
         }
         if (installedCallbacks > 4) {
-            GLFW.glfwSetCharCallback(window, previousChar);
+            restore(charCallback, previousChar, value -> GLFW.glfwSetCharCallback(window, value));
         }
         if (installedCallbacks > 5) {
-            GLFW.glfwSetWindowFocusCallback(window, previousFocus);
+            restore(focusCallback, previousFocus, value -> GLFW.glfwSetWindowFocusCallback(window, value));
         }
         if (installedCallbacks > 6) {
-            GLFW.glfwSetCursorEnterCallback(window, previousCursorEnter);
+            restore(cursorEnterCallback, previousCursorEnter,
+                    value -> GLFW.glfwSetCursorEnterCallback(window, value));
         }
         installedCallbacks = 0;
         free(cursorPosCallback);
@@ -126,6 +149,14 @@ public final class GlfwInput implements AutoCloseable {
         charCallback = null;
         focusCallback = null;
         cursorEnterCallback = null;
+    }
+
+    private static <T extends Callback> void restore(T own, T previous, UnaryOperator<T> swap) {
+        // GLFW exposes the current callback only through the setter's return value.
+        T current = swap.apply(previous);
+        if (current == null || current.address() != own.address()) {
+            swap.apply(current);
+        }
     }
 
     private void attach() {

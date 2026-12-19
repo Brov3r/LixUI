@@ -24,8 +24,41 @@ import org.lwjgl.glfw.GLFWWindowFocusCallback;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class GlfwInputTest {
+    @Test
+    void preservesLaterHostChangesAndProtectsNestedCallbackLifetimes() {
+        Assumptions.assumeTrue(GLFW.glfwInit(), "GLFW display unavailable.");
+        long window = 0;
+        try (GLFWKeyCallback replacement = GLFWKeyCallback.create((w, key, scan, action, mods) -> { });
+                GLFWCharCallback original = GLFWCharCallback.create((w, codepoint) -> { })) {
+            GLFW.glfwDefaultWindowHints();
+            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
+            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
+            window = GLFW.glfwCreateWindow(64, 64, "LixUI callback ownership", 0, 0);
+            Assumptions.assumeTrue(window != 0, "GLFW window unavailable.");
+            GLFW.glfwSetCharCallback(window, original);
+            InputState input = new InputState();
+            try (GlfwInput first = GlfwInput.install(window, input)) {
+                try (GlfwInput second = GlfwInput.install(window, new InputState())) {
+                    assertThrows(IllegalStateException.class, first::close);
+                }
+                GLFWCharCallback restored = GLFW.glfwSetCharCallback(window, null);
+                restored.invoke(window, 'z');
+                assertEquals(new CharTyped('z'), input.poll());
+                GLFW.glfwSetKeyCallback(window, replacement);
+            }
+            assertNull(GLFW.glfwSetCharCallback(window, null));
+            assertEquals(replacement.address(), GLFW.glfwSetKeyCallback(window, null).address());
+        } finally {
+            if (window != 0) {
+                GLFW.glfwDestroyWindow(window);
+            }
+            GLFW.glfwTerminate();
+        }
+    }
+
     @Test
     void translatesNativeCallbacksInOrderAndRestoresHostCallbacks() {
         Assumptions.assumeTrue(GLFW.glfwInit(), "GLFW display unavailable.");
