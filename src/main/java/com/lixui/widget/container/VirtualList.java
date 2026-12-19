@@ -14,14 +14,19 @@ import com.lixui.theme.WidgetStyle;
 import com.lixui.widget.FrameInfo;
 import com.lixui.widget.LayoutConstraints;
 import com.lixui.widget.Panel;
+import com.lixui.widget.Widget;
 
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.IntToDoubleFunction;
+import java.util.function.ObjIntConsumer;
+import java.util.function.Supplier;
 
 /**
  * A scrollable list that draws and hit-tests only the rows inside its viewport.
@@ -83,6 +88,7 @@ public class VirtualList extends Panel {
 
     private SelectionMode selectionMode = SelectionMode.NONE;
     private RowRenderer rowRenderer;
+    private Rows<?> rows;
     private Consumer<List<Integer>> selectionListener;
     private IntToDoubleFunction rowHeightProvider;
     private float rowHeight = DEFAULT_ROW_HEIGHT;
@@ -107,6 +113,127 @@ public class VirtualList extends Panel {
         verticalBar.setValueListener(value -> scrollTo(value * scrollLimit()));
         setVisibleIfChanged(verticalBar, false);
         add(verticalBar);
+    }
+
+    /**
+     * Creates interactive children only for visible rows. The binder runs before attachment and
+     * must reset all item-specific state, including listeners. Focused or pressed subtrees stay
+     * bound while offscreen. Each row uses cached layout; invalidate it after changing its content.
+     * The optional row renderer continues to paint underneath the widgets.
+     *
+     * @param <T> row widget type
+     * @param factory creates a new unattached row when the pool is empty
+     * @param bind configures a new or recycled widget for a zero-based item index
+     * @throws NullPointerException if either callback is null
+     */
+    public final <T extends Widget> void setRowWidgets(Supplier<T> factory, ObjIntConsumer<T> bind) {
+        Objects.requireNonNull(factory, "factory");
+        Objects.requireNonNull(bind, "bind");
+        clearRowWidgets();
+        rows = new Rows<>(factory, bind);
+        invalidateLayout();
+    }
+
+    /** Detaches all interactive rows and discards the pool and its callbacks. */
+    public final void clearRowWidgets() {
+        if (rows != null) {
+            Rows<?> old = rows;
+            rows = null;
+            old.clear();
+            invalidateLayout();
+        }
+    }
+
+    /**
+     * Discards current item bindings after a data change. Visible widgets are rebound at the
+     * next layout; focus and pointer capture on the old items are released.
+     */
+    public final void refreshRowWidgets() {
+        if (rows != null) {
+            rows.clear();
+            invalidateLayout();
+        }
+    }
+
+    private final class Rows<T extends Widget> {
+        private final Supplier<T> factory;
+        private final ObjIntConsumer<T> bind;
+        private final TreeMap<Integer, T> active = new TreeMap<>();
+        private final ArrayDeque<T> pool = new ArrayDeque<>();
+
+        Rows(Supplier<T> factory, ObjIntConsumer<T> bind) {
+            this.factory = factory;
+            this.bind = bind;
+        }
+
+        void clear() {
+            while (!active.isEmpty()) {
+                recycle(active.pollFirstEntry().getValue());
+            }
+        }
+
+        private void recycle(T row) {
+            if (remove(row)) {
+                pool.addLast(row);
+            }
+        }
+
+        void arrange() {
+            int first = firstVisibleIndex();
+            int last = localBounds().isEmpty() ? -1 : lastVisibleIndex();
+            var iterator = active.entrySet().iterator();
+            while (iterator.hasNext()) {
+                var entry = iterator.next();
+                int index = entry.getKey();
+                T row = entry.getValue();
+                if (row.parent() != VirtualList.this) {
+                    iterator.remove();
+                } else if (index >= itemCount || index < first || index > last) {
+                    if (index < itemCount && interacting(row)) {
+                        place(row, index);
+                    } else {
+                        iterator.remove();
+                        recycle(row);
+                    }
+                }
+            }
+            for (int index = first; index <= last; index++) {
+                T row = active.get(index);
+                if (row == null) {
+                    row = pool.isEmpty() ? Objects.requireNonNull(factory.get(), "row") : pool.removeFirst();
+                    row.setLayoutCached(true);
+                    bind.accept(row, index);
+                    var next = active.higherEntry(index);
+                    if (next == null) {
+                        add(row);
+                    } else {
+                        insertChild(indexOfIdentity(children(), next.getValue()), row);
+                    }
+                    active.put(index, row);
+                }
+                place(row, index);
+            }
+            while (pool.size() > 2) {
+                pool.removeLast();
+            }
+        }
+
+        private void place(T row, int index) {
+            double top = rowTop(index);
+            row.layout(new Rect(0, (float) (top - scrollY), rowWidth(), (float) (rowBottom(index) - top)));
+        }
+    }
+
+    private static boolean interacting(Widget widget) {
+        if (widget.isFocused() || widget.isPressed()) {
+            return true;
+        }
+        for (Widget child : widget.children()) {
+            if (interacting(child)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -142,6 +269,7 @@ public class VirtualList extends Panel {
         if (rowHeightProvider != null) {
             validateVariableRowCount(itemCount);
         }
+        invalidateLayout();
         if (this.itemCount == itemCount) {
             metricsDirty = true;
             return;
@@ -228,6 +356,7 @@ public class VirtualList extends Panel {
      */
     public final void invalidateRowHeights() {
         metricsDirty = true;
+        invalidateLayout();
     }
 
     /**
@@ -400,6 +529,9 @@ public class VirtualList extends Panel {
 
     private void scrollTo(double offset) {
         scrollY = Math.clamp(offset, 0, scrollLimit());
+        if (rows != null) {
+            invalidateLayout();
+        }
         syncScrollbar();
         updateHoveredIndex();
     }
@@ -502,6 +634,9 @@ public class VirtualList extends Panel {
                     ? toFloat(height / contentHeight) : 1);
         }
         syncScrollbar();
+        if (rows != null) {
+            rows.arrange();
+        }
     }
 
     /**

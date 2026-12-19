@@ -12,6 +12,7 @@ import com.lixui.input.event.PointerPressed;
 import com.lixui.input.event.PointerReleased;
 import com.lixui.input.event.PointerScrolled;
 import com.lixui.widget.WidgetManager;
+import com.lixui.widget.Widget;
 import com.lixui.widget.testsupport.TestBackend;
 import com.lixui.widget.testsupport.TestViewports;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,62 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VirtualListTest {
+    @Test
+    void recyclesVariableHeightRowsAndKeepsInteractionBoundToTheOriginalItem() {
+        try (WidgetManager manager = manager()) {
+            VirtualList list = list(100_000, 20, 200, 100);
+            list.setRowHeightProvider(i -> i % 2 == 0 ? 20 : 30);
+            List<Row> created = new ArrayList<>();
+            list.setRowWidgets(() -> {
+                Row row = new Row();
+                created.add(row);
+                return row;
+            }, (row, index) -> row.item = index);
+            manager.add(list);
+            manager.layout();
+            assertEquals(4, created.size());
+            assertEquals(30, created.get(1).bounds().height());
+            manager.layout();
+            assertEquals(1, created.getFirst().layouts);
+            Row pinned = created.getFirst();
+            manager.focus(pinned);
+            manager.capturePointer(pinned, MouseButton.LEFT);
+            list.setScrollY(500_000);
+            manager.layout();
+            assertEquals(5, created.size());
+            assertEquals(0, pinned.item);
+            assertTrue(pinned.isPressed());
+            assertTrue(pinned.isFocused());
+            manager.focus(null);
+            manager.layout();
+            assertEquals(0, pinned.item);
+            manager.handle(new PointerReleased(10, 10, MouseButton.LEFT, Modifiers.NONE));
+            list.setScrollY(499_950);
+            manager.layout();
+            assertEquals(5, created.size());
+            assertEquals(List.of(19_998, 19_999, 20_000, 20_001), list.children().stream()
+                    .filter(Row.class::isInstance).map(row -> ((Row) row).item).toList());
+            list.setItemCount(0);
+            manager.layout();
+            assertEquals(1, list.children().size());
+        }
+    }
+
+    private static final class Row extends Widget {
+        private int item;
+        private int layouts;
+
+        Row() {
+            setFocusable(true);
+        }
+
+        /** Counts actual layout work for unchanged viewport checks. */
+        @Override
+        protected void onLayout() {
+            layouts++;
+        }
+    }
+
     @Test
     void preservesSmallOffsetsNearTheLastRowOfALargeList() {
         VirtualList list = list(100_000_000, 28, 300, 100);

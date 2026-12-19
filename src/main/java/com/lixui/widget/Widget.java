@@ -707,6 +707,20 @@ public abstract class Widget {
      *                                  or is an ancestor
      */
     public final Widget add(Widget child) {
+        return insertChild(children.size(), child);
+    }
+
+    /**
+     * Attaches a child at a specific position in drawing and keyboard traversal order.
+     *
+     * @param index insertion position, from zero through the current child count
+     * @param child unattached child
+     * @return this widget
+     * @throws IndexOutOfBoundsException if the position is outside the child list
+     * @throws NullPointerException if the child is null
+     * @throws IllegalArgumentException if the child would form a cycle or is already attached
+     */
+    protected final Widget insertChild(int index, Widget child) {
         Objects.requireNonNull(child, "child");
         if (child == this) {
             throw new IllegalArgumentException("A widget cannot contain itself.");
@@ -722,7 +736,7 @@ public abstract class Widget {
                 throw new IllegalArgumentException("A widget cannot contain its ancestor.");
             }
         }
-        children.add(child);
+        children.add(index, child);
         invalidateLayout();
         childSnapshot = null;
         child.setParent(this);
