@@ -329,23 +329,27 @@ class TreeViewTest {
     }
 
     @Test
-    void collapsingWithSelectedDescendantSelectsTheBranch() {
+    void animatedCollapseMovesSelectionFromAGrandchildBeforeTheAnimationEnds() {
         TreeView tree = tree();
-        tree.setExpansionDuration(0.4f);
+        tree.setExpansionDuration(0);
         TreeView.Node root = tree.addRoot("Root", true);
         TreeView.Node child = root.addChild("Child");
-        child.addChild("Grandchild");
+        TreeView.Node grandchild = child.addChild("Grandchild");
+        child.setExpanded(true);
+        tree.setExpansionDuration(0.4f);
         WidgetManager manager = manager();
         manager.add(tree);
         manager.render();
 
-        tree.select(child);
-        assertSame(child, tree.selectedNode());
+        tree.select(grandchild);
+        assertSame(grandchild, tree.selectedNode());
+        assertEquals(3, tree.visibleRowCount());
 
         tree.collapse(root);
         assertSame(root, tree.selectedNode());
 
         manager.update(0.1f);
+        assertTrue(root.expansionProgress() > 0 && root.expansionProgress() < 1);
         assertSame(root, tree.selectedNode());
 
         manager.update(0.4f);

@@ -3,7 +3,6 @@ package com.lixui.widget.control;
 import com.lixui.geometry.Point;
 import com.lixui.geometry.Rect;
 import com.lixui.graphics.Color;
-import com.lixui.graphics.GradientStop;
 import com.lixui.graphics.Paint;
 import com.lixui.input.InputState;
 import com.lixui.render.MeshVertex;
@@ -17,12 +16,14 @@ import com.lixui.widget.WidgetManager;
 import com.lixui.widget.testsupport.TestBackend;
 import com.lixui.widget.testsupport.TestViewports;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -115,7 +116,10 @@ class ProgressBarTest {
             bar.setAnimationRate(0);
             bar.setShape(ProgressBar.Shape.CIRCLE);
             bar.setThickness(8);
-            bar.setFillColor(Color.hex("#E39A5B"));
+            Color track = Color.hex("#416B87");
+            Color fill = Color.hex("#E39A5B");
+            bar.setTrackColor(track);
+            bar.setFillColor(fill);
             manager.add(bar);
             manager.render();
 
@@ -127,14 +131,13 @@ class ProgressBarTest {
                     .map(Paint.RadialGradient.class::cast)
                     .toList();
 
-            assertFalse(gradients.isEmpty());
-            for (Paint.RadialGradient gradient : gradients) {
-                Color edge = gradient.stops().getLast().color();
-                for (GradientStop stop : gradient.stops()) {
-                    if (stop.color().a() == 0) {
-                        assertEquals(edge.toRgb(), stop.color().toRgb());
-                    }
-                }
+            assertEquals(2, gradients.size());
+            for (int i = 0; i < gradients.size(); i++) {
+                var stops = gradients.get(i).stops();
+                Color expected = i == 0 ? track : fill;
+                assertEquals(expected, stops.getLast().color());
+                assertEquals(expected.withAlpha(0), stops.getFirst().color());
+                assertTrue(stops.stream().allMatch(stop -> stop.color().toRgb() == expected.toRgb()));
             }
         }
     }
@@ -235,22 +238,29 @@ class ProgressBarTest {
         }
     }
 
-    @Test
-    void drawsRadialCircleFill() {
+    @ParameterizedTest
+    @CsvSource({"RADIAL, 0.5", "RADIAL, 0.0001", "FILLED, 0.5", "FILLED, 0.002"})
+    void masksCircularProgressIncludingSubPixelSweeps(ProgressBar.Appearance appearance, float value) {
         TestBackend backend = new TestBackend();
         try (WidgetManager manager = manager(backend)) {
-            ProgressBar bar = new ProgressBar(0.5f);
+            ProgressBar bar = new ProgressBar(value);
             bar.setBounds(new Rect(0, 0, 100, 100));
             bar.setAnimationRate(0);
             bar.setShape(ProgressBar.Shape.CIRCLE);
-            bar.setAppearance(ProgressBar.Appearance.RADIAL);
+            bar.setThickness(10);
+            bar.setAppearance(appearance);
             manager.add(bar);
             manager.render();
 
-            assertEquals(1, backend.lastDrawList().commands().stream()
-                    .filter(MaskBeginCommand.class::isInstance).count());
-            assertEquals(1, backend.lastDrawList().commands().stream()
-                    .filter(MaskEndCommand.class::isInstance).count());
+            List<DrawCommand> commands = backend.lastDrawList().commands();
+            var start = commands.stream().filter(MaskBeginCommand.class::isInstance)
+                    .map(MaskBeginCommand.class::cast).findFirst().orElseThrow();
+            assertFalse(start.vertices().isEmpty());
+            int index = commands.indexOf(start);
+            assertInstanceOf(MeshCommand.class, commands.get(index + 1));
+            var end = assertInstanceOf(MaskEndCommand.class, commands.get(index + 2));
+            assertEquals(start.vertices(), end.vertices());
+            assertEquals(1, commands.stream().filter(MaskBeginCommand.class::isInstance).count());
         }
     }
 
@@ -275,47 +285,6 @@ class ProgressBarTest {
     }
 
     @Test
-    void drawsCircularProgressWithAMaskedArc() {
-        TestBackend backend = new TestBackend();
-        try (WidgetManager manager = manager(backend)) {
-            ProgressBar bar = new ProgressBar(0.5f);
-            bar.setBounds(new Rect(0, 0, 100, 100));
-            bar.setAnimationRate(0);
-            bar.setShape(ProgressBar.Shape.CIRCLE);
-            bar.setThickness(10);
-            manager.add(bar);
-            manager.render();
-
-            assertEquals(1, backend.lastDrawList().commands().stream()
-                    .filter(MaskBeginCommand.class::isInstance).count());
-            assertEquals(1, backend.lastDrawList().commands().stream()
-                    .filter(MaskEndCommand.class::isInstance).count());
-        }
-    }
-
-    @Test
-    void drawsSubPixelCircularProgress() {
-        TestBackend backend = new TestBackend();
-        try (WidgetManager manager = manager(backend)) {
-            ProgressBar bar = new ProgressBar(0.002f);
-            bar.setBounds(new Rect(0, 0, 100, 100));
-            bar.setAnimationRate(0);
-            bar.setShape(ProgressBar.Shape.CIRCLE);
-            manager.add(bar);
-            manager.render();
-
-            bar.setAppearance(ProgressBar.Appearance.RADIAL);
-            bar.setValue(0.0001f);
-            manager.render();
-
-            assertEquals(1, backend.lastDrawList().commands().stream()
-                    .filter(MaskBeginCommand.class::isInstance).count());
-            assertEquals(1, backend.lastDrawList().commands().stream()
-                    .filter(MaskEndCommand.class::isInstance).count());
-        }
-    }
-
-    @Test
     void zeroAreaPolygonDrawsNothingInsteadOfFailing() {
         TestBackend backend = new TestBackend();
         try (WidgetManager manager = manager(backend)) {
@@ -326,7 +295,8 @@ class ProgressBarTest {
             bar.setPolygon(List.of(new Point(0, 0), new Point(0.5f, 0), new Point(1, 0)));
             manager.add(bar);
 
-            assertDoesNotThrow(manager::render);
+            manager.render();
+            assertTrue(backend.lastDrawList().commands().isEmpty());
         }
     }
 

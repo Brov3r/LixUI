@@ -78,10 +78,14 @@ class WidgetEventTest {
         CheckBox box = new CheckBox();
         List<Object> changes = new ArrayList<>();
         Subscription[] later = new Subscription[1];
-        box.on(ValueChangedEvent.class, event -> later[0].close());
-        later[0] = box.on(ValueChangedEvent.class, event -> changes.add(event.value()));
+        box.on(ValueChangedEvent.class, event -> {
+            changes.add(event.value());
+            later[0].close();
+        });
+        later[0] = box.on(ValueChangedEvent.class, event -> changes.add("removed"));
+        box.on(ValueChangedEvent.class, event -> changes.add("remaining"));
         box.setChecked(true);
-        assertTrue(changes.isEmpty());
+        assertEquals(List.of(true, "remaining"), changes);
     }
 
     @Test

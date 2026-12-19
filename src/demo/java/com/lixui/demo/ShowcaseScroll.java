@@ -22,6 +22,7 @@ final class ShowcaseScroll extends ScrollPanel {
         setContent(page);
     }
 
+    /** Reflows the page beside the scrollbar and reserves at least the viewport height. */
     @Override
     protected void onLayout() {
         float width = Math.max(1, bounds().width() - SCROLLBAR_SPACE);

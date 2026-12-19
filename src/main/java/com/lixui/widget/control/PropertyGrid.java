@@ -82,6 +82,8 @@ public class PropertyGrid extends Widget {
      * @param section section title
      * @param initial initial and default value
      * @return the created property
+     * @throws NullPointerException if a string argument is null
+     * @throws IllegalArgumentException if the key or section is blank or the key is already registered
      */
     public final BooleanProperty addBoolean(String key, String label, String section,
                                             boolean initial) {
@@ -96,6 +98,8 @@ public class PropertyGrid extends Widget {
      * @param section section title
      * @param initial initial and default value
      * @return the created property
+     * @throws NullPointerException if an argument is null
+     * @throws IllegalArgumentException if the key or section is blank or the key is already registered
      */
     public final TextProperty addText(String key, String label, String section, String initial) {
         return register(new TextProperty(this, requireKey(key), label, section,
@@ -110,6 +114,8 @@ public class PropertyGrid extends Widget {
      * @param section section title
      * @param initial initial and default value
      * @return the created property
+     * @throws NullPointerException if a string argument is null
+     * @throws IllegalArgumentException if the key or section is blank, the key is taken or the value is non-finite
      */
     public final NumberProperty addNumber(String key, String label, String section,
                                           double initial) {
@@ -128,6 +134,9 @@ public class PropertyGrid extends Widget {
      * @param step positive increment
      * @param decimals decimal places from zero to nine
      * @return the created property
+     * @throws NullPointerException if a string argument is null
+     * @throws IllegalArgumentException if the key or section is blank, the key is taken, a number is non-finite,
+     *         the range is reversed, the step is non-positive or the decimal count is outside 0 to 9
      */
     public final NumberProperty addNumber(String key, String label, String section, double initial,
                                           double minimum, double maximum, double step,
@@ -146,8 +155,9 @@ public class PropertyGrid extends Widget {
      * @param options option labels
      * @param selectedIndex initially selected index, or -1 for no selection
      * @return the created property
-     * @throws NullPointerException if an option is null
-     * @throws IllegalArgumentException if no option is given or the index is out of range
+     * @throws NullPointerException if a string, the option list or an option is null
+     * @throws IllegalArgumentException if the key or section is blank, the key is taken, the list is empty
+     *         or the index is out of range
      */
     public final SelectProperty addSelect(String key, String label, String section,
                                           List<String> options, int selectedIndex) {
@@ -168,6 +178,8 @@ public class PropertyGrid extends Widget {
      * @param write updates the widget from the model
      * @param listen installs a callback for widget edits
      * @return property bound to the widget
+     * @throws NullPointerException if an argument is null
+     * @throws IllegalArgumentException if the key or section is blank or the key is already registered
      */
     public final <T> TypedProperty<T> addCustom(String key, String label, String section, T initial,
                                                Widget editor, Consumer<T> write, Consumer<Consumer<T>> listen) {
@@ -182,6 +194,8 @@ public class PropertyGrid extends Widget {
      * @param section section title
      * @param initial initial and reset color
      * @return color property
+     * @throws NullPointerException if an argument is null
+     * @throws IllegalArgumentException if the key or section is blank or the key is already registered
      */
     public final TypedProperty<Color> addColor(String key, String label, String section, Color initial) {
         ColorPicker picker = new ColorPicker(initial);
@@ -197,6 +211,8 @@ public class PropertyGrid extends Widget {
      * @param section section title
      * @param initial initially selected constant
      * @return enum property
+     * @throws NullPointerException if an argument is null
+     * @throws IllegalArgumentException if the key or section is blank or the key is already registered
      */
     public final <E extends Enum<E>> TypedProperty<E> addEnum(String key, String label, String section, E initial) {
         E[] constants = initial.getDeclaringClass().getEnumConstants();
@@ -220,7 +236,9 @@ public class PropertyGrid extends Widget {
      * @param section section title
      * @param initial component values in axis order
      * @return property containing a snapshot of all components
-     * @throws IllegalArgumentException if the dimension or a component is invalid
+     * @throws NullPointerException if an argument is null
+     * @throws IllegalArgumentException if the key or section is blank, the key is taken, the dimension is
+     *         outside 2 to 4 or a component is non-finite
      */
     public final TypedProperty<List<Double>> addVector(String key, String label, String section, double... initial) {
         if (initial.length < 2 || initial.length > 4) {
@@ -258,6 +276,8 @@ public class PropertyGrid extends Widget {
      * @param build field registration and object reader
      * @param write copies an object into the nested fields
      * @return property updated after each nested edit
+     * @throws NullPointerException if an argument, the reader or its initial value is null
+     * @throws IllegalArgumentException if the key or section is blank or the key is already registered
      */
     public final <T> TypedProperty<T> addObject(String key, String label, String section,
                                               Function<PropertyGrid, Supplier<T>> build,

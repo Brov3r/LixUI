@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,8 +71,7 @@ class SystemFontsTest {
         Font boldFont = Font.load(bold.orElseThrow(), 20, new int[]{'A'});
         Font italicFont = Font.load(italic.orElseThrow(), 20, new int[]{'A'});
 
-        assertEquals(FontStyle.REGULAR, boldFont.style());
-        assertEquals(FontStyle.REGULAR, italicFont.style());
+        assertFalse(bold.get().buffer().equals(italic.get().buffer()), "Bold and italic resolved to the same face");
         assertNotNull(boldFont.glyph('A'));
         assertNotNull(italicFont.glyph('A'));
     }
@@ -101,7 +101,7 @@ class SystemFontsTest {
         Assumptions.assumeTrue(any.isPresent(), "No readable system font is installed.");
 
         String family = SystemFonts.families().get(0);
-        Optional<FontData> found = SystemFonts.find(family.toLowerCase());
+        Optional<FontData> found = SystemFonts.find(family.toLowerCase(Locale.ROOT));
 
         assertTrue(found.isPresent());
     }

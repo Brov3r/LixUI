@@ -41,7 +41,7 @@ abstract class FilterableSelect extends Panel {
     private final List<SelectOption> options = new ArrayList<>();
     private final List<SelectOption> visibleOptions = new ArrayList<>();
     private final IconSet fieldIcons = new IconSet("arrow-down-04.svg");
-    private final IconSet listIcons = new IconSet("arrow-down-04.svg", "tick.svg");
+    private final IconSet listIcons = new IconSet("tick.svg");
     private final FilterSearch filter = new FilterSearch();
     private final PopupContent popupContent = new PopupContent();
     private final Popup popup = new Popup();
@@ -60,11 +60,22 @@ abstract class FilterableSelect extends Panel {
     protected FilterableSelect() {
         setFocusable(true);
         optionList = new OptionList(new OptionList.SelectionModel() {
+            /**
+             * Checks selection in the filtered list.
+             *
+             * @param index visible row index
+             * @return true if the corresponding option is selected
+             */
             @Override
             public boolean isSelected(int index) {
                 return isVisibleOptionSelected(index);
             }
 
+            /**
+             * Activates the option represented by a filtered row.
+             *
+             * @param index visible row index
+             */
             @Override
             public void activate(int index) {
                 activateVisible(index);
@@ -449,6 +460,7 @@ abstract class FilterableSelect extends Panel {
         listIcons.release(context());
     }
 
+    /** Discards field and list icons when the UI context changes. */
     @Override
     protected void onContextChanged() {
         super.onContextChanged();

@@ -187,19 +187,39 @@ class HyperlinkTest {
     private static final class RecordingPlatform implements UiPlatform {
         private final List<String> opened = new ArrayList<>();
 
+        /**
+         * Simulates an empty clipboard.
+         *
+         * @return an empty string
+         */
         @Override
         public String clipboardText() {
             return "";
         }
 
+        /**
+         * Ignores clipboard writes during link activation.
+         *
+         * @param text requested clipboard content
+         */
         @Override
         public void setClipboardText(String text) {
         }
 
+        /**
+         * Ignores cursor changes during link activation.
+         *
+         * @param cursor requested pointer shape
+         */
         @Override
         public void setCursor(Cursor cursor) {
         }
 
+        /**
+         * Records each navigation request without opening a browser.
+         *
+         * @param uri requested destination
+         */
         @Override
         public void openUri(String uri) {
             opened.add(uri);

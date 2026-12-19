@@ -71,6 +71,12 @@ class PopupTest {
         WidgetManager manager = manager();
         Popup popup = new Popup();
         Widget content = new Widget() {
+            /**
+             * Supplies a fixed preferred size for popup placement.
+             *
+             * @param constraints available space before parent clamping
+             * @return a 100 by 40 logical unit content area
+             */
             @Override
             protected Size onMeasure(LayoutConstraints constraints) {
                 return new Size(100, 40);

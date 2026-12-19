@@ -11,6 +11,7 @@ import com.lixui.render.command.MaskTextureBeginCommand;
 import com.lixui.render.command.MaskTextureEndCommand;
 import com.lixui.render.command.MeshCommand;
 import com.lixui.render.command.RoundedRectCommand;
+import com.lixui.widget.testsupport.TestTexture;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -396,8 +397,5 @@ class DrawListTest {
         MaskEndCommand outerEnd = (MaskEndCommand) list.commands().get(4);
         assertSame(VIEWPORT, outerEnd.clip());
         assertEquals(outer, outerEnd.vertices());
-    }
-
-    private record TestTexture(int width, int height) implements Texture {
     }
 }

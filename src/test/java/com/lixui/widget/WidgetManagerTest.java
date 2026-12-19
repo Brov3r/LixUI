@@ -808,7 +808,11 @@ class WidgetManagerTest {
     @Test
     void losingFocusClearsCapturesEvenWhenExitFailsAndIgnoresBackgroundMouseButtons() {
         Widget root = new Widget() {
-            /** Simulates an application callback that fails during focus loss. */
+            /**
+             * Simulates an application callback that fails during focus loss.
+             *
+             * @throws IllegalStateException on every pointer exit
+             */
             @Override
             protected void onPointerExit() {
                 throw new IllegalStateException("exit");
@@ -831,7 +835,11 @@ class WidgetManagerTest {
     @Test
     void disablingAWidgetClearsEveryInteractionEvenWhenMultipleCallbacksFail() {
         Widget root = new Widget() {
-            /** Simulates an exception when hover is cleared. */
+            /**
+             * Simulates an exception when hover is cleared.
+             *
+             * @throws IllegalStateException on every pointer exit
+             */
             @Override
             protected void onPointerExit() {
                 throw new IllegalStateException("exit");
@@ -841,6 +849,7 @@ class WidgetManagerTest {
              * Fails when focus is released.
              *
              * @param focused whether this widget gained focus
+             * @throws IllegalStateException when the widget loses focus
              */
             @Override
             protected void onFocusChanged(boolean focused) {
@@ -1611,6 +1620,7 @@ class WidgetManagerTest {
          *
          * @param x horizontal pointer position relative to the widget's top-left corner
          * @param y vertical pointer position relative to the widget's top-left corner
+         * @return false to let the movement propagate
          */
         @Override
         protected boolean onPointerMove(float x, float y) {
@@ -1625,6 +1635,7 @@ class WidgetManagerTest {
          * @param y vertical pointer position relative to the widget's top-left corner
          * @param button pressed button
          * @param modifiers active keyboard modifiers
+         * @return false to let the press propagate
          */
         @Override
         protected boolean onPointerPress(float x, float y, MouseButton button, Modifiers modifiers) {
@@ -1639,6 +1650,7 @@ class WidgetManagerTest {
          * @param y vertical pointer position relative to the widget's top-left corner
          * @param button released button
          * @param modifiers active keyboard modifiers
+         * @return false to let the release propagate
          */
         @Override
         protected boolean onPointerRelease(float x, float y, MouseButton button, Modifiers modifiers) {
@@ -1652,6 +1664,7 @@ class WidgetManagerTest {
          * @param key pressed key
          * @param modifiers active keyboard modifiers
          * @param repeat true for a repeated key press
+         * @return false to let the key press propagate
          */
         @Override
         protected boolean onKeyPressed(Key key, Modifiers modifiers, boolean repeat) {
@@ -1664,6 +1677,7 @@ class WidgetManagerTest {
          *
          * @param key released key
          * @param modifiers active keyboard modifiers
+         * @return false to let the key release propagate
          */
         @Override
         protected boolean onKeyReleased(Key key, Modifiers modifiers) {
@@ -1675,6 +1689,7 @@ class WidgetManagerTest {
          * Records a typed code point.
          *
          * @param codepoint typed code point
+         * @return false to let the character event propagate
          */
         @Override
         protected boolean onCharTyped(int codepoint) {
@@ -1908,21 +1923,41 @@ class WidgetManagerTest {
         private CustomCursor custom;
         private int customWrites;
 
+        /**
+         * Records and counts custom cursor requests.
+         *
+         * @param cursor image and hotspot requested by the manager
+         */
         @Override
         public void setCustomCursor(CustomCursor cursor) {
             custom = cursor;
             customWrites++;
         }
 
+        /**
+         * Simulates an empty clipboard during cursor tests.
+         *
+         * @return an empty string
+         */
         @Override
         public String clipboardText() {
             return "";
         }
 
+        /**
+         * Ignores clipboard writes during cursor tests.
+         *
+         * @param text requested clipboard content
+         */
         @Override
         public void setClipboardText(String text) {
         }
 
+        /**
+         * Replaces the active custom cursor with a standard pointer.
+         *
+         * @param cursor requested standard shape
+         */
         @Override
         public void setCursor(Cursor cursor) {
             custom = null;

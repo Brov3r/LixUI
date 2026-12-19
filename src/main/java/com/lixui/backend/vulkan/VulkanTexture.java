@@ -55,16 +55,31 @@ final class VulkanTexture implements Texture {
         return owned;
     }
 
+    /**
+     * Returns the image view's base width.
+     *
+     * @return horizontal extent in texels
+     */
     @Override
     public int width() {
         return width;
     }
 
+    /**
+     * Returns the image view's base height.
+     *
+     * @return vertical extent in texels
+     */
     @Override
     public int height() {
         return height;
     }
 
+    /**
+     * Reports the sampling settings associated with this image view.
+     *
+     * @return filtering, wrapping and mipmap options
+     */
     @Override
     public TextureOptions options() {
         return options;

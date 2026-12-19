@@ -523,6 +523,7 @@ public final class RenderManager {
      * @param fallbacks faces tried when a glyph is missing
      * @param pageBudget maximum additional RGBA page bytes beyond the base atlas
      * @return managed font, released through destroyFont
+     * @throws NullPointerException if a face or the fallback list is null
      * @throws IllegalArgumentException if the size, budget or a face is invalid
      */
     public Font createDynamicFont(FontData primary, float pixelSize, List<FontData> fallbacks, long pageBudget) {
@@ -635,6 +636,7 @@ public final class RenderManager {
      *
      * @param font CPU font with a baked base page
      * @return the same font registered with this renderer
+     * @throws NullPointerException if the font is null
      * @throws IllegalArgumentException if the font is already registered
      */
     public Font uploadFont(Font font) {
@@ -700,7 +702,8 @@ public final class RenderManager {
      * @param base inherited font
      * @param style requested style, regular preserves the inherited face
      * @return managed face for this style
-     * @throws IllegalArgumentException if the base belongs to a different renderer
+     * @throws NullPointerException if the style is null
+     * @throws IllegalArgumentException if the base font is not registered with this renderer
      */
     public Font styledFont(Font base, FontStyle style) {
         requireAtlas(base);

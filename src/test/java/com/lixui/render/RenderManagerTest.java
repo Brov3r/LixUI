@@ -37,6 +37,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -162,11 +163,13 @@ class RenderManagerTest {
         manager.begin();
         manager.rect(new Rect(10, 10, 10, 10), RED);
         manager.end();
+        assertEquals(1, backend.lastCommandCount());
 
         manager.begin();
         manager.end();
 
-        assertTrue(backend.lastDrawList().commands().isEmpty());
+        assertEquals(2, backend.drawCalls());
+        assertEquals(0, backend.lastCommandCount());
     }
 
     @Test
@@ -650,13 +653,14 @@ class RenderManagerTest {
 
         List<DrawCommand> commands = backend.lastDrawList().commands();
         assertEquals(7, commands.size());
-        assertTrue(commands.get(0) instanceof MaskBeginCommand);
-        assertTrue(commands.get(1) instanceof MaskBeginCommand);
-        assertTrue(commands.get(2) instanceof MaskBeginCommand);
-        assertTrue(commands.get(3) instanceof RoundedRectCommand);
-        assertTrue(commands.get(4) instanceof MaskEndCommand);
-        assertTrue(commands.get(5) instanceof MaskEndCommand);
-        assertTrue(commands.get(6) instanceof MaskEndCommand);
+        assertInstanceOf(RoundedRectCommand.class, commands.get(3));
+        for (int i = 0; i < 3; i++) {
+            var begin = assertInstanceOf(MaskBeginCommand.class, commands.get(i));
+            var end = assertInstanceOf(MaskEndCommand.class, commands.get(6 - i));
+            assertEquals(begin.vertices(), end.vertices());
+            assertEquals(begin.bounds(), end.bounds());
+            assertEquals(begin.clip(), end.clip());
+        }
     }
 
     @Test
@@ -737,7 +741,9 @@ class RenderManagerTest {
             Glyph reference = Font.load(data, 35, new int[]{'A'}).glyph('A');
             assertEquals(reference.width(), glyph.bounds().width() * 2.5f, 0.001f);
             assertEquals(reference.height(), glyph.uv().height() * text.texture().height(), 0.001f);
-            assertEquals(measured, layout.size());
+            Size afterRender = layout.size();
+            assertEquals(measured.width(), afterRender.width());
+            assertEquals(measured.height(), afterRender.height());
             ImageCommand icon = (ImageCommand) commands.getLast();
             assertEquals(30, icon.texture().width());
             assertEquals(8, icon.bounds().x() * 2.5f, 0.001f);
@@ -778,7 +784,7 @@ class RenderManagerTest {
     void preloadsOnlyPagesThatFitAndKeepsOlderGlyphsUsable() {
         FontData primary = SystemFonts.findDefault().orElseThrow();
         Font probe = Font.loadDynamic(primary, 20, List.of());
-        Assumptions.assumeTrue(probe.preload("ΩΩ") == 1);
+        assertEquals(1, probe.preload("ΩΩ"));
         long bytes = probe.atlasBytes() - probe.atlas().pixels().length;
         assertTrue(bytes > 0);
         Font limited = Font.loadDynamic(primary, 20, List.of(), bytes - 1);
@@ -810,8 +816,8 @@ class RenderManagerTest {
         RenderManager manager = new RenderManager(backend);
         manager.resize(VIEWPORT);
         Font font = manager.createDynamicFont(data, 20, List.of());
-        Assumptions.assumeTrue(font.glyph('Ω') != null);
         var layout = font.layoutBlockRelative("AΩΩB", TextStyle.DEFAULT);
+        assertEquals(4, layout.glyphs().size());
         assertEquals(1, backend.created().size());
         manager.begin();
         manager.textLayout(layout, 0, 0, i -> i == 1 ? RED : Color.BLACK);
@@ -842,7 +848,8 @@ class RenderManagerTest {
         int icon = 0xE700;
         Font plain = Font.load(primary, 20, new int[]{icon});
         Font reference = Font.load(icons, 20, new int[]{icon});
-        Assumptions.assumeTrue(plain.glyph(icon) == null && reference.glyph(icon) != null);
+        assertNull(plain.glyph(icon));
+        assertNotNull(reference.glyph(icon));
         Font font = Font.loadDynamic(primary, 20, List.of(icons));
         assertEquals(reference.advance(icon), font.advance(icon));
         assertEquals(plain.ascent(), font.ascent());

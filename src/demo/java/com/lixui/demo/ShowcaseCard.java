@@ -38,12 +38,19 @@ final class ShowcaseCard extends Panel {
         return this;
     }
 
+    /**
+     * Measures the card body within the card's width limit.
+     *
+     * @param constraints space available to the card
+     * @return preferred body size
+     */
     @Override
     protected Size onMeasure(LayoutConstraints constraints) {
         float width = Math.min(constraints.maxWidth(), maximumWidth());
         return body.measure(LayoutConstraints.loose(width, constraints.maxHeight()));
     }
 
+    /** Fits the body to the entire card. */
     @Override
     protected void onLayout() {
         body.layout(localBounds());

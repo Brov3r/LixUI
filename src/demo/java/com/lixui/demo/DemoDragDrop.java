@@ -168,6 +168,12 @@ final class DemoDragDrop {
             return hint;
         }
 
+        /**
+         * Measures the drop zone with its hint and card wrapped to the available width.
+         *
+         * @param constraints available space for the zone
+         * @return padded size accounting for the zone's minimum dimensions
+         */
         @Override
         protected Size onMeasure(LayoutConstraints constraints) {
             float availableWidth = Float.isFinite(constraints.maxWidth())
@@ -197,6 +203,7 @@ final class DemoDragDrop {
             return content;
         }
 
+        /** Centers cards over the hint inside the drop zone's padding. */
         @Override
         protected void onLayout() {
             float innerWidth = Math.max(0, bounds().width() - ZONE_PADDING * 2);
@@ -234,6 +241,15 @@ final class DemoDragDrop {
             this.dragPayload = dragPayload;
         }
 
+        /**
+         * Starts dragging the card's current payload with the left button.
+         *
+         * @param x horizontal pointer position in the card
+         * @param y vertical pointer position in the card
+         * @param button initiating mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true if the drag started
+         */
         @Override
         protected boolean onDragStart(float x, float y, MouseButton button, Modifiers modifiers) {
             if (button != MouseButton.LEFT) {

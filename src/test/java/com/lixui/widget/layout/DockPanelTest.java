@@ -77,30 +77,18 @@ class DockPanelTest {
     }
 
     @Test
-    void reAddedChildrenDefaultToFill() {
+    void removingAChildClearsItsDockEvenWhenReAdded() {
         DockPanel panel = new DockPanel();
         FixedWidget child = new FixedWidget(10, 30);
         panel.add(child, Dock.TOP);
+        assertEquals(Dock.TOP, panel.dock(child));
         panel.remove(child);
+        assertEquals(Dock.FILL, panel.dock(child));
 
         panel.add(child);
 
         assertEquals(Dock.FILL, panel.dock(child));
         panel.layout(new Rect(0, 0, 100, 100));
         assertEquals(new Rect(0, 0, 100, 100), child.bounds());
-    }
-
-    @Test
-    void removedChildrenLoseTheirDockAssignment() {
-        DockPanel panel = new DockPanel();
-        Widget child = new FixedWidget(10, 30);
-        panel.add(child, Dock.TOP);
-
-        panel.remove(child);
-
-        assertEquals(Dock.FILL, panel.dock(child));
-        panel.add(new FixedWidget(10, 10));
-        panel.layout(new Rect(0, 0, 100, 100));
-        assertEquals(new Rect(0, 0, 100, 100), panel.children().get(0).bounds());
     }
 }

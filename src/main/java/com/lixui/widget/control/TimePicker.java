@@ -41,7 +41,7 @@ public class TimePicker extends PickerField {
     private final Input manualInput = new Input();
     private final HBox listRow = new HBox();
     // OptionList draws its check mark from index 1, so the first slot is unused here.
-    private final IconSet listIcons = new IconSet("tick.svg", "tick.svg");
+    private final IconSet listIcons = new IconSet("tick.svg");
     private final OptionList hours;
     private final OptionList minutes;
 
@@ -275,11 +275,22 @@ public class TimePicker extends PickerField {
 
     private OptionList createOptionList(boolean minuteList) {
         return new OptionList(new OptionList.SelectionModel() {
+            /**
+             * Compares a row's hour or stepped minute with the current time.
+             *
+             * @param index zero-based row index
+             * @return true if the row represents the selected time component
+             */
             @Override
             public boolean isSelected(int index) {
                 return minuteList ? index * minuteStep == minute : index == hour;
             }
 
+            /**
+             * Sets the chosen hour or minute and closes the popup after a minute choice.
+             *
+             * @param index zero-based row index
+             */
             @Override
             public void activate(int index) {
                 if (minuteList) {

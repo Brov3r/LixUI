@@ -98,6 +98,7 @@ public final class ImageAtlas {
      *
      * @param name image key
      * @return texture view with the original dimensions
+     * @throws NullPointerException if the name is null
      * @throws IllegalArgumentException if the name is absent
      */
     public Texture region(String name) {

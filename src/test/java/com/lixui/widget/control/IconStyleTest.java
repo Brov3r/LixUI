@@ -5,11 +5,10 @@ import com.lixui.widget.WidgetManager;
 import com.lixui.geometry.Rect;
 import com.lixui.input.InputState;
 import com.lixui.render.ImageStyle;
-import com.lixui.render.Texture;
-import com.lixui.render.TextureOptions;
 import com.lixui.render.Viewport;
 import com.lixui.render.command.ImageCommand;
 import com.lixui.widget.testsupport.TestBackend;
+import com.lixui.widget.testsupport.TestTexture;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -61,12 +60,5 @@ class IconStyleTest {
                 .filter(ImageCommand.class::isInstance)
                 .findFirst()
                 .orElseThrow();
-    }
-
-    private record TestTexture(int width, int height) implements Texture {
-        @Override
-        public TextureOptions options() {
-            return TextureOptions.DEFAULT;
-        }
     }
 }

@@ -3,7 +3,7 @@ package com.lixui.geometry;
 import java.util.Objects;
 
 /**
- * An immutable 2D affine transform stored as a 3x2 matrix:
+ * An immutable 2D affine transform represented by the first two rows of a homogeneous matrix.
  * <pre>
  * [ m00 m01 m02 ]
  * [ m10 m11 m12 ]

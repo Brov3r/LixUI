@@ -987,6 +987,12 @@ public class Window extends ScrollPanel {
             }
         }
 
+        /**
+         * Draws the header, fitting the title between the icon and the action buttons.
+         *
+         * @param renderer active UI renderer
+         * @param frame current frame timing
+         */
         @Override
         protected void onDraw(RenderManager renderer, FrameInfo frame) {
             Theme theme = context().theme();
@@ -1027,6 +1033,15 @@ public class Window extends ScrollPanel {
             return x;
         }
 
+        /**
+         * Captures a left press on the header background when the window can move.
+         *
+         * @param x horizontal position in the header
+         * @param y vertical position in the header
+         * @param button pressed mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true if the press started a window move
+         */
         @Override
         protected boolean onPointerPress(float x, float y, MouseButton button, Modifiers modifiers) {
             if (button != MouseButton.LEFT || !movable || maximized || hitTest(x, y) != this) {
@@ -1039,6 +1054,15 @@ public class Window extends ScrollPanel {
             return true;
         }
 
+        /**
+         * Moves the window relative to the original header press.
+         *
+         * @param x current horizontal position in the header
+         * @param y current vertical position in the header
+         * @param button dragged mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true if the window accepted the drag
+         */
         @Override
         protected boolean onDrag(float x, float y, MouseButton button, Modifiers modifiers) {
             if (button != MouseButton.LEFT || !movable || maximized) {
@@ -1059,6 +1083,11 @@ public class Window extends ScrollPanel {
         private float pressX;
         private float pressY;
 
+        /**
+         * Selects the cursor for the enabled resize axes.
+         *
+         * @return directional resize cursor or the default cursor when both axes are locked
+         */
         @Override
         public Cursor cursor() {
             if (horizontalResizable && verticalResizable) {
@@ -1073,6 +1102,12 @@ public class Window extends ScrollPanel {
             return Cursor.DEFAULT;
         }
 
+        /**
+         * Draws the resize grip when its icon is available.
+         *
+         * @param renderer active UI renderer
+         * @param frame current frame timing
+         */
         @Override
         protected void onDraw(RenderManager renderer, FrameInfo frame) {
             Texture resizeIcon = icons.get(5);
@@ -1088,6 +1123,15 @@ public class Window extends ScrollPanel {
                     ImageStyle.FILL, tint);
         }
 
+        /**
+         * Captures a left press when the window can be resized.
+         *
+         * @param x horizontal position in the grip
+         * @param y vertical position in the grip
+         * @param button pressed mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true if the press started a resize
+         */
         @Override
         protected boolean onPointerPress(float x, float y, MouseButton button, Modifiers modifiers) {
             if (button != MouseButton.LEFT || !isResizable() || collapsed || maximized) {
@@ -1100,6 +1144,15 @@ public class Window extends ScrollPanel {
             return true;
         }
 
+        /**
+         * Resizes the window along enabled axes within its size limits.
+         *
+         * @param x current horizontal position in the grip
+         * @param y current vertical position in the grip
+         * @param button dragged mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true if the grip accepted the drag
+         */
         @Override
         protected boolean onDrag(float x, float y, MouseButton button, Modifiers modifiers) {
             if (button != MouseButton.LEFT || !isResizable() || collapsed || maximized) {

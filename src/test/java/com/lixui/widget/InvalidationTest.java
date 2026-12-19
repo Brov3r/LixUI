@@ -14,6 +14,21 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 class InvalidationTest {
     @Test
+    void changingReturnedDimensionsCannotBypassConstraintsOrCorruptCachedMeasurements() {
+        Probe probe = new Probe();
+        probe.setMeasureCached(true);
+        LayoutConstraints limits = LayoutConstraints.loose(40, 80);
+
+        probe.measure(limits).set(100, 1);
+        Size cached = probe.measure(limits);
+        assertEquals(40, cached.width());
+        assertEquals(50, cached.height());
+        cached.setHeight(2);
+        assertEquals(50, probe.measure(limits).height());
+        assertEquals(1, probe.measures);
+    }
+
+    @Test
     void subtreeReplaySkipsGrandchildrenUntilTheyChange() {
         TestBackend backend = new TestBackend();
         try (WidgetManager ui = new WidgetManager(new InputState(), backend)) {

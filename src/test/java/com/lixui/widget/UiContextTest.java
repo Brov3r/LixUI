@@ -212,7 +212,7 @@ class UiContextTest {
     }
 
     @Test
-    void rejectsNullPlatformArgumentsAndClosedOperations() {
+    void rejectsNullPlatformAndResourceArguments() {
         assertThrows(NullPointerException.class,
                 () -> new UiContext(new RenderManager(new TestBackend()), null));
         RecordingPlatform platform = new RecordingPlatform();
@@ -221,12 +221,16 @@ class UiContextTest {
         assertThrows(NullPointerException.class, () -> context.setCursor(null));
         assertThrows(NullPointerException.class, () -> context.createTexture(null));
         assertThrows(NullPointerException.class, () -> context.destroyTexture(null));
+        assertThrows(NullPointerException.class, () -> context.loadTextureAsync(null, () -> IMAGE));
+        assertThrows(NullPointerException.class, () -> context.loadFontAsync(Runnable::run, null));
         context.close();
     }
 
-    private record RecordedTexture(int width, int height) implements Texture {
+    @Test
+    void defaultUriHandlerRejectsRelativeTargetsBeforeAccessingTheDesktop() {
+        RecordingPlatform platform = new RecordingPlatform();
+        assertThrows(IllegalArgumentException.class, () -> platform.openUri("relative"));
     }
-
 
     private static final class RecordingPlatform implements UiPlatform {
         private String clipboard = "";
@@ -234,17 +238,32 @@ class UiContextTest {
         private int clipboardWrites;
         private int cursorWrites;
 
+        /**
+         * Reads the simulated platform clipboard.
+         *
+         * @return stored clipboard text
+         */
         @Override
         public String clipboardText() {
             return clipboard;
         }
 
+        /**
+         * Records and counts clipboard writes.
+         *
+         * @param text new clipboard content
+         */
         @Override
         public void setClipboardText(String text) {
             clipboard = text;
             clipboardWrites++;
         }
 
+        /**
+         * Records and counts cursor updates.
+         *
+         * @param cursor new pointer shape
+         */
         @Override
         public void setCursor(Cursor cursor) {
             this.cursor = cursor;

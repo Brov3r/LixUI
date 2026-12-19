@@ -293,6 +293,7 @@ public final class UiContext implements AutoCloseable {
      * @param executor application-owned worker executor
      * @param decode image loader, for example a call to ImageData.fromResource
      * @return future of a texture owned by this context
+     * @throws NullPointerException if the executor or loader is null
      * @throws IllegalStateException if the context is closed
      */
     public CompletableFuture<Texture> loadTextureAsync(Executor executor, Supplier<ImageData> decode) {
@@ -306,6 +307,7 @@ public final class UiContext implements AutoCloseable {
      * @param executor application-owned worker executor
      * @param bake CPU loader returning a fresh font
      * @return future of a font owned by this context
+     * @throws NullPointerException if the executor or loader is null
      * @throws IllegalStateException if the context is closed
      */
     public CompletableFuture<Font> loadFontAsync(Executor executor, Supplier<Font> bake) {
@@ -669,6 +671,7 @@ public final class UiContext implements AutoCloseable {
      * @param pixelSize positive logical height
      * @param style requested synthetic style
      * @return font with one fixed atlas page
+     * @throws NullPointerException if the font data or style is null
      * @throws IllegalStateException if the context is closed
      * @throws IllegalArgumentException if the size or face is invalid
      */
@@ -701,6 +704,8 @@ public final class UiContext implements AutoCloseable {
      * @param fallbacks additional faces in lookup order
      * @param pageBudget maximum extra page bytes beyond the base page
      * @return font released by this context
+     * @throws IllegalStateException if the context is closed
+     * @throws NullPointerException if a face or the fallback list is null
      * @throws IllegalArgumentException if a font argument or the budget is invalid
      */
     public Font createDynamicFont(FontData primary, float pixelSize, List<FontData> fallbacks, long pageBudget) {
@@ -716,6 +721,7 @@ public final class UiContext implements AutoCloseable {
      * @param fallbacks ordered alternative faces
      * @param pageBudget maximum bytes for additional pages
      * @return font released with this context
+     * @throws NullPointerException if a face or the fallback list is null
      * @throws IllegalStateException if the context is closed or HarfBuzz is unavailable
      * @throws IllegalArgumentException if the size, face or budget is invalid
      */
@@ -730,7 +736,9 @@ public final class UiContext implements AutoCloseable {
      * @param base managed inherited font
      * @param style requested style, regular preserves the inherited font
      * @return shared face released with the original
-     * @throws IllegalArgumentException if the font belongs to another renderer
+     * @throws IllegalStateException if the context is closed
+     * @throws NullPointerException if the style is null
+     * @throws IllegalArgumentException if the base font is not registered with this renderer
      */
     public Font styledFont(Font base, FontStyle style) {
         ensureOpen();
@@ -738,7 +746,7 @@ public final class UiContext implements AutoCloseable {
     }
 
     /**
-     * Rasterizes and uploads a styled font with the default character set and tracks its atlas.
+     * Uploads a styled font with the default character set and up to 8 MiB of additional Unicode pages.
      *
      * @param data font data
      * @param pixelSize requested line size in logical UI units
@@ -804,7 +812,8 @@ public final class UiContext implements AutoCloseable {
      *
      * @param images named image data at the desired resolution
      * @return atlas released on close or by passing its backing texture to destroyTexture
-     * @throws IllegalArgumentException if the images do not fit a single page
+     * @throws NullPointerException if the map, a key or an image is null
+     * @throws IllegalArgumentException if the map is empty or the images do not fit a single page
      * @throws IllegalStateException if the context has closed
      */
     public ImageAtlas createAtlas(Map<String, ImageData> images) {

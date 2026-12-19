@@ -636,11 +636,23 @@ class ToastManagerTest {
             preferred = new Size(width, height);
         }
 
+        /**
+         * Supplies the custom toast's intrinsic size.
+         *
+         * @param constraints available space before parent clamping
+         * @return preferred size chosen by the test
+         */
         @Override
         protected Size onMeasure(LayoutConstraints constraints) {
             return preferred;
         }
 
+        /**
+         * Records that the toast rendered its custom content.
+         *
+         * @param renderer active UI renderer
+         * @param frame current frame timing
+         */
         @Override
         protected void onDraw(RenderManager renderer, FrameInfo frame) {
             drawn = true;

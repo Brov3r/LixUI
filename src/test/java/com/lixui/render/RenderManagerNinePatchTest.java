@@ -7,6 +7,7 @@ import com.lixui.geometry.Transform;
 import com.lixui.render.command.DrawCommand;
 import com.lixui.render.command.ImageCommand;
 import com.lixui.widget.testsupport.TestBackend;
+import com.lixui.widget.testsupport.TestTexture;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -32,13 +33,6 @@ class RenderManagerNinePatchTest {
             ImageCommand image = (ImageCommand) command;
             assertEquals(Transform.translation(5, 7), image.transform());
             assertEquals(0.5f, image.color().a(), 0.0001f);
-        }
-    }
-
-    private record TestTexture(int width, int height) implements Texture {
-        @Override
-        public TextureOptions options() {
-            return TextureOptions.DEFAULT;
         }
     }
 }

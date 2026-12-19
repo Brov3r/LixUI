@@ -6,6 +6,7 @@ import com.lixui.geometry.Transform;
 import com.lixui.graphics.Color;
 import com.lixui.render.command.DrawCommand;
 import com.lixui.render.command.ImageCommand;
+import com.lixui.widget.testsupport.TestTexture;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -75,12 +76,5 @@ class DrawListNinePatchTest {
                 texture, bounds, Insets.NONE, FULL_UV, null, Transform.IDENTITY));
         assertThrows(NullPointerException.class, () -> list.ninePatch(
                 texture, bounds, Insets.NONE, FULL_UV, Color.WHITE, null));
-    }
-
-    private record TestTexture(int width, int height) implements Texture {
-        @Override
-        public TextureOptions options() {
-            return TextureOptions.DEFAULT;
-        }
     }
 }

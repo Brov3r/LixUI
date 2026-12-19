@@ -1584,11 +1584,24 @@ public final class WidgetManager implements AutoCloseable {
 
     @FunctionalInterface
     private interface PointerHandler {
+        /**
+         * Delivers a pointer event in the recipient's coordinate system.
+         *
+         * @param widget event recipient
+         * @param local pointer position relative to the recipient
+         * @return true to stop propagation
+         */
         boolean handle(Widget widget, Point local);
     }
 
     @FunctionalInterface
     private interface WidgetEventHandler {
+        /**
+         * Delivers an event to one widget in the propagation path.
+         *
+         * @param widget event recipient
+         * @return true to stop propagation
+         */
         boolean handle(Widget widget);
     }
 

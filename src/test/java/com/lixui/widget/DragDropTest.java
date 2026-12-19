@@ -276,21 +276,6 @@ class DragDropTest {
     }
 
     @Test
-    void losingWindowFocusCancelsTheDrag() {
-        WidgetManager manager = manager();
-        DragSource source = new DragSource(KIND, "value");
-        source.setBounds(SOURCE_BOUNDS);
-        manager.add(source);
-
-        startDrag(manager, 300, 100);
-        manager.handle(new FocusChanged(false));
-
-        assertFalse(source.session.isActive());
-        assertNull(manager.context().dragSession());
-        assertEquals(1, manager.widgets().size());
-    }
-
-    @Test
     void altTabFocusLossCancelsTheDragBeforeReleaseAndClearsGhost() {
         WidgetManager manager = manager();
         DragSource source = new DragSource(KIND, "value");
@@ -306,6 +291,8 @@ class DragDropTest {
 
         startDrag(manager, 250, 40);
         DragSession session = source.session;
+        assertTrue(session.isActive());
+        assertEquals(3, manager.widgets().size());
         manager.handle(new FocusChanged(false));
 
         assertFalse(session.isActive());
@@ -446,6 +433,15 @@ class DragDropTest {
     private static final class CaptureProbe extends Widget {
         private int releases;
 
+        /**
+         * Counts pointer releases delivered to this widget.
+         *
+         * @param x horizontal release position in the widget
+         * @param y vertical release position in the widget
+         * @param button released mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true to consume the release
+         */
         @Override
         protected boolean onPointerRelease(float x, float y, MouseButton button, Modifiers modifiers) {
             releases++;
@@ -467,12 +463,30 @@ class DragDropTest {
             this.payload = payload;
         }
 
+        /**
+         * Starts and retains a session for inspecting the drop result.
+         *
+         * @param x horizontal position in the source
+         * @param y vertical position in the source
+         * @param button initiating mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true to consume the drag start
+         */
         @Override
         protected boolean onDragStart(float x, float y, MouseButton button, Modifiers modifiers) {
             session = context().startDrag(this, button, kind, payload, "Dragging " + payload);
             return true;
         }
 
+        /**
+         * Records whether the drop was handled before the source received the drag end.
+         *
+         * @param x final horizontal position in the source
+         * @param y final vertical position in the source
+         * @param button released mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true to consume the drag end
+         */
         @Override
         protected boolean onDragEnd(float x, float y, MouseButton button, Modifiers modifiers) {
             dragEnded = true;
@@ -480,11 +494,25 @@ class DragDropTest {
             return true;
         }
 
+        /**
+         * Counts cancelled captures on the drag source.
+         *
+         * @param button mouse button whose capture was cancelled
+         */
         @Override
         protected void onPointerCaptureCancelled(MouseButton button) {
             captureCancellations++;
         }
 
+        /**
+         * Counts clicks delivered to the drag source.
+         *
+         * @param x horizontal position in the source
+         * @param y vertical position in the source
+         * @param button clicked mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true to consume the click
+         */
         @Override
         protected boolean onClick(float x, float y, MouseButton button, Modifiers modifiers) {
             clicks++;

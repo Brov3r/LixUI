@@ -182,6 +182,16 @@ class FontTest {
     }
 
     @Test
+    void editingReturnedSizesLeavesTheCachedLayoutIntact() {
+        Font font = testFont();
+        TextLayout layout = font.layoutBlockRelative("AB", TextStyle.DEFAULT);
+        layout.size().set(0, 0);
+        assertSize(new Size(15.5f, 18), font.measure("AB", TextStyle.DEFAULT));
+        font.measure("AB", TextStyle.DEFAULT).set(100, 200);
+        assertSize(new Size(15.5f, 18), layout.size());
+    }
+
+    @Test
     void wrapsWordsAtTheMaximumWidth() {
         Font font = testFont();
         TextStyle style = new TextStyle(25, 0, 0, TextOverflow.CLIP,

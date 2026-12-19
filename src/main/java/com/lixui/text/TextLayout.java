@@ -145,12 +145,12 @@ public final class TextLayout {
     }
 
     /**
-     * Returns the block size.
+     * Returns a mutable snapshot of the block size. Changes do not affect the cached layout.
      *
      * @return the width and height in logical UI units
      */
     public Size size() {
-        return size;
+        return new Size(size.width(), size.height());
     }
 
     /**

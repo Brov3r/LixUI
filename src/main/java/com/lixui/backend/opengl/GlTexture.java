@@ -35,16 +35,31 @@ final class GlTexture implements Texture {
         return owned;
     }
 
+    /**
+     * Returns the base image width.
+     *
+     * @return horizontal extent in texels
+     */
     @Override
     public int width() {
         return width;
     }
 
+    /**
+     * Returns the base image height.
+     *
+     * @return vertical extent in texels
+     */
     @Override
     public int height() {
         return height;
     }
 
+    /**
+     * Reports the sampling settings associated with this texture.
+     *
+     * @return filtering, wrapping and mipmap options
+     */
     @Override
     public TextureOptions options() {
         return options;

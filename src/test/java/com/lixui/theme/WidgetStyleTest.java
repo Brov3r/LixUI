@@ -21,9 +21,7 @@ class WidgetStyleTest {
     @Test
     void resolvesColorsByState() {
         WidgetStyle style = style();
-        Theme theme = Theme.dark();
-
-        assertEquals(theme.surface(), theme.controlStyle().background(WidgetState.NORMAL));
+        assertEquals(BACKGROUND, style.background(WidgetState.NORMAL));
         assertEquals(style.background(), style.background(WidgetState.FOCUSED));
         assertEquals(style.hoverBackground(), style.background(WidgetState.HOVERED));
         assertEquals(style.pressedBackground(), style.background(WidgetState.PRESSED));
@@ -41,7 +39,9 @@ class WidgetStyleTest {
         assertEquals(theme.surface(), theme.controlStyle().background());
         assertEquals(theme.primary(), theme.primaryStyle().background());
         assertEquals(theme.surface(), theme.panelStyle().background());
-        assertEquals(Theme.dark().controlStyle(), Theme.dark().controlStyle());
+        assertEquals(theme.surfaceHover(), theme.controlStyle().background(WidgetState.HOVERED));
+        assertEquals(theme.onPrimary(), theme.primaryStyle().text(WidgetState.NORMAL));
+        assertEquals(theme.surface(), theme.panelStyle().background(WidgetState.PRESSED));
     }
 
     @Test

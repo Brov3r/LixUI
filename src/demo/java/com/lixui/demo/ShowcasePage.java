@@ -104,6 +104,11 @@ final class ShowcasePage {
      * Paints the active theme background edge to edge so no host clear color shows through.
      */
     private static final class BackgroundPanel extends Panel {
+        /**
+         * Uses the theme background for every interaction state.
+         *
+         * @return borderless panel style or null while detached
+         */
         @Override
         protected WidgetStyle defaultStyle() {
             if (context() == null) {

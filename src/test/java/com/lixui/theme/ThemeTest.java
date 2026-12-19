@@ -28,13 +28,6 @@ class ThemeTest {
     }
 
     @Test
-    void recordsEqualThemesByValue() {
-        assertEquals(Theme.dark(), Theme.dark());
-        assertEquals(Theme.light(), Theme.light());
-        assertEquals(Theme.dracula(), Theme.dracula());
-    }
-
-    @Test
     void rejectsNullColors() {
         Theme theme = Theme.dark();
 
@@ -62,7 +55,8 @@ class ThemeTest {
         assertEquals(base.textMuted(), custom.textMuted());
         assertEquals(base.border(), custom.border());
         assertEquals(base.focusRing(), custom.focusRing());
-        assertEquals(Theme.dracula(), base);
+        assertNotEquals(base, custom);
+        assertEquals(base, custom.withPrimary(base.primary()));
     }
 
     @Test

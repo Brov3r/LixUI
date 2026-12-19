@@ -19,6 +19,8 @@ import com.lixui.widget.layout.VBox;
 import com.lixui.widget.testsupport.TestBackend;
 import com.lixui.widget.testsupport.TestViewports;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -57,12 +59,16 @@ class KeybindTest {
         assertSame(field, manager.focused());
     }
 
-    @Test
-    void escapeCancelsCaptureAndKeepsThePreviousBinding() {
+    private static List<Keybind.Binding> bindings() {
+        return List.of(new Keybind.Binding(Key.K, new Modifiers(false, true, false, false)),
+                new Keybind.Binding(MouseButton.RIGHT, Modifiers.NONE));
+    }
+
+    @ParameterizedTest
+    @MethodSource("bindings")
+    void escapeCancelsCaptureAndKeepsThePreviousBinding(Keybind.Binding original) {
         WidgetManager manager = manager();
         Keybind field = field();
-        Keybind.Binding original = new Keybind.Binding(Key.K,
-                new Modifiers(false, true, false, false));
         field.setBinding(original);
         List<Keybind.Binding> changes = new ArrayList<>();
         field.setOnChange(changes::add);
@@ -70,11 +76,13 @@ class KeybindTest {
 
         click(manager, 20, 20);
         assertTrue(field.isCapturing());
+        assertEquals(original, field.binding());
+        assertTrue(changes.isEmpty());
         manager.handle(new KeyPressed(Key.ESCAPE, Modifiers.NONE, false));
 
         assertFalse(field.isCapturing());
         assertEquals(original, field.binding());
-        assertEquals("Ctrl+K", field.text());
+        assertEquals(original.text(), field.text());
         assertTrue(changes.isEmpty());
     }
 
@@ -137,11 +145,11 @@ class KeybindTest {
         }
     }
 
-    @Test
-    void focusLossCancelsCaptureWithoutChangingTheBinding() {
+    @ParameterizedTest
+    @MethodSource("bindings")
+    void focusLossCancelsCaptureWithoutChangingTheBinding(Keybind.Binding original) {
         WidgetManager manager = manager();
         Keybind field = field();
-        Keybind.Binding original = new Keybind.Binding(Key.E, Modifiers.NONE);
         field.setBinding(original);
         List<Keybind.Binding> changes = new ArrayList<>();
         field.setOnChange(changes::add);
@@ -159,11 +167,12 @@ class KeybindTest {
         assertTrue(changes.isEmpty());
     }
 
-    @Test
-    void clearCrossRemovesTheBinding() {
+    @ParameterizedTest
+    @MethodSource("bindings")
+    void clearCrossRemovesTheBinding(Keybind.Binding original) {
         WidgetManager manager = manager();
         Keybind field = field();
-        field.setBinding(new Keybind.Binding(Key.F5, Modifiers.NONE));
+        field.setBinding(original);
         List<Keybind.Binding> changes = new ArrayList<>();
         field.setOnChange(changes::add);
         manager.add(field);
@@ -188,23 +197,6 @@ class KeybindTest {
         assertEquals("Esc", Keybind.keyName(Key.ESCAPE));
         assertThrows(IllegalArgumentException.class,
                 () -> new Keybind.Binding(Key.CONTROL_LEFT, Modifiers.NONE));
-    }
-
-    @Test
-    void leftClickStartsCaptureWithoutChangingTheBinding() {
-        WidgetManager manager = manager();
-        Keybind field = field();
-        Keybind.Binding original = new Keybind.Binding(Key.K, Modifiers.NONE);
-        field.setBinding(original);
-        List<Keybind.Binding> changes = new ArrayList<>();
-        field.setOnChange(changes::add);
-        manager.add(field);
-
-        click(manager, 20, 20);
-
-        assertTrue(field.isCapturing());
-        assertEquals(original, field.binding());
-        assertTrue(changes.isEmpty());
     }
 
     @Test
@@ -254,66 +246,6 @@ class KeybindTest {
 
         assertFalse(field.isCapturing());
         assertEquals("Ctrl+Mouse Left", field.text());
-    }
-
-    @Test
-    void escapeCancelsMouseCaptureAndKeepsThePreviousBinding() {
-        WidgetManager manager = manager();
-        Keybind field = field();
-        Keybind.Binding original = new Keybind.Binding(MouseButton.RIGHT, Modifiers.NONE);
-        field.setBinding(original);
-        List<Keybind.Binding> changes = new ArrayList<>();
-        field.setOnChange(changes::add);
-        manager.add(field);
-
-        click(manager, 20, 20);
-        assertTrue(field.isCapturing());
-        manager.handle(new KeyPressed(Key.ESCAPE, Modifiers.NONE, false));
-
-        assertFalse(field.isCapturing());
-        assertEquals(original, field.binding());
-        assertEquals("Mouse Right", field.text());
-        assertTrue(changes.isEmpty());
-    }
-
-    @Test
-    void focusLossCancelsMouseCaptureWithoutChangingTheBinding() {
-        WidgetManager manager = manager();
-        Keybind field = field();
-        Keybind.Binding original = new Keybind.Binding(MouseButton.MIDDLE, Modifiers.NONE);
-        field.setBinding(original);
-        List<Keybind.Binding> changes = new ArrayList<>();
-        field.setOnChange(changes::add);
-        FocusProbe other = new FocusProbe();
-        other.setBounds(new Rect(300, 10, 120, 36));
-        manager.add(field).add(other);
-
-        click(manager, 20, 20);
-        assertTrue(field.isCapturing());
-        manager.focus(other);
-
-        assertFalse(field.isCapturing());
-        assertEquals(original, field.binding());
-        assertSame(other, manager.focused());
-        assertTrue(changes.isEmpty());
-    }
-
-    @Test
-    void clearCrossRemovesAMouseBinding() {
-        WidgetManager manager = manager();
-        Keybind field = field();
-        field.setBinding(new Keybind.Binding(MouseButton.MIDDLE, Modifiers.NONE));
-        List<Keybind.Binding> changes = new ArrayList<>();
-        field.setOnChange(changes::add);
-        manager.add(field);
-
-        click(manager, BOUNDS.x() + BOUNDS.width() - 16, BOUNDS.y() + BOUNDS.height() / 2);
-
-        assertNull(field.binding());
-        assertFalse(field.isCapturing());
-        assertEquals("", field.text());
-        assertEquals(1, changes.size());
-        assertNull(changes.get(0));
     }
 
     @Test

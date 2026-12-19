@@ -6,6 +6,7 @@ import com.lixui.graphics.Color;
 import com.lixui.render.command.ImageCommand;
 import com.lixui.text.HorizontalAlignment;
 import com.lixui.text.VerticalAlignment;
+import com.lixui.widget.testsupport.TestTexture;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,8 +78,5 @@ class DrawListImageStyleTest {
         assertThrows(NullPointerException.class, () -> list.image(texture, null, FULL_UV, ImageStyle.FILL));
         assertThrows(NullPointerException.class, () -> list.image(texture, bounds, null, ImageStyle.FILL));
         assertThrows(NullPointerException.class, () -> list.image(texture, bounds, FULL_UV, null));
-    }
-
-    private record TestTexture(int width, int height, TextureOptions options) implements Texture {
     }
 }

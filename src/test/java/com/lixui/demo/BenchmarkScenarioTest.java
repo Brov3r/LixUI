@@ -9,20 +9,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BenchmarkScenarioTest {
     @Test
-    void buildersCreateTheRequestedNumberOfElements() {
+    void widgetScenariosCreateTheRequestedNumberOfChildren() {
         int count = 37;
 
         assertEquals(count, BenchmarkScenario.TEXT.create(count).children().size());
         assertEquals(count, BenchmarkScenario.CONTROLS.create(count).children().size());
         assertEquals(count, BenchmarkScenario.GRAPHICS.create(count).children().size());
         assertEquals(count, BenchmarkScenario.MIXED.create(count).children().size());
-
-        BenchmarkDataContent data = assertInstanceOf(BenchmarkDataContent.class,
-                BenchmarkScenario.DATA.create(count));
-        assertEquals(count, data.requestedRows());
-        assertEquals(count, data.table().rows().size());
-        assertEquals(count, data.list().itemCount());
-        assertEquals(count, data.tree().roots().size());
     }
 
     @Test
@@ -31,6 +24,7 @@ class BenchmarkScenarioTest {
 
         BenchmarkDataContent data = assertInstanceOf(BenchmarkDataContent.class,
                 BenchmarkScenario.DATA.create(count));
+        assertEquals(count, data.requestedRows());
         assertEquals(count, data.table().rows().size());
         assertEquals(count, data.list().itemCount());
         assertEquals(count, data.tree().roots().size());

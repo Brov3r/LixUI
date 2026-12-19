@@ -126,6 +126,7 @@ public class TagInput extends Panel {
      *
      * @param tag tag to add
      * @return true when the tag was added
+     * @throws NullPointerException if the tag is null
      */
     public final boolean addTag(String tag) {
         String normalized = normalize(Objects.requireNonNull(tag, "tag"));

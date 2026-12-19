@@ -177,6 +177,12 @@ final class ShowcaseKit {
             super(text);
         }
 
+        /**
+         * Resolves the muted text color unless the label has an explicit color.
+         *
+         * @param style fallback style when detached
+         * @return text color for the current theme and label settings
+         */
         @Override
         protected Color resolveTextColor(WidgetStyle style) {
             Color explicit = textColor();
@@ -195,6 +201,12 @@ final class ShowcaseKit {
             super(text);
         }
 
+        /**
+         * Resolves the accent color, darkening it on light backgrounds.
+         *
+         * @param style fallback style when detached
+         * @return explicit label color or the adjusted theme color
+         */
         @Override
         protected Color resolveTextColor(WidgetStyle style) {
             Color explicit = textColor();
@@ -220,6 +232,11 @@ final class ShowcaseKit {
             super(text);
         }
 
+        /**
+         * Selects the primary action style from the active theme.
+         *
+         * @return primary style or null while detached
+         */
         @Override
         protected WidgetStyle defaultStyle() {
             return context() == null ? null : context().theme().primaryStyle();

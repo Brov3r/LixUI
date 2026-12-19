@@ -244,8 +244,9 @@ class VirtualListTest {
         list.setItemCount(2);
         assertEquals(50, list.contentHeight(), 0.001f);
 
-        list.setRowHeight(25);
-        assertEquals(50, list.contentHeight(), 0.001f);
+        list.setRowHeight(30);
+        assertEquals(60, list.contentHeight(), 0.001f);
+        assertEquals(0, list.rowAt(15));
     }
 
     @Test

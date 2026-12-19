@@ -636,16 +636,31 @@ class InputTest {
     private static final class ClipboardPlatform implements UiPlatform {
         private String clipboardText = "";
 
+        /**
+         * Reads the in-memory clipboard.
+         *
+         * @return most recently stored text
+         */
         @Override
         public String clipboardText() {
             return clipboardText;
         }
 
+        /**
+         * Replaces the in-memory clipboard contents.
+         *
+         * @param text content available to subsequent paste operations
+         */
         @Override
         public void setClipboardText(String text) {
             clipboardText = text;
         }
 
+        /**
+         * Ignores cursor changes while editing text.
+         *
+         * @param cursor requested pointer shape
+         */
         @Override
         public void setCursor(Cursor cursor) {
         }

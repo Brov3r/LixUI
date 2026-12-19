@@ -542,12 +542,30 @@ class DragDropScenarioTest {
             this.payload = payload;
         }
 
+        /**
+         * Starts a drag with the scenario's payload and preview.
+         *
+         * @param x horizontal position in the source
+         * @param y vertical position in the source
+         * @param button initiating mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true to consume the drag start
+         */
         @Override
         protected boolean onDragStart(float x, float y, MouseButton button, Modifiers modifiers) {
             context().startDrag(this, button, kind, payload, "Dragging " + payload);
             return true;
         }
 
+        /**
+         * Records that the source received the end of the drag.
+         *
+         * @param x final horizontal position in the source
+         * @param y final vertical position in the source
+         * @param button released mouse button
+         * @param modifiers active keyboard modifiers
+         * @return true to consume the drag end
+         */
         @Override
         protected boolean onDragEnd(float x, float y, MouseButton button, Modifiers modifiers) {
             dragEnded = true;

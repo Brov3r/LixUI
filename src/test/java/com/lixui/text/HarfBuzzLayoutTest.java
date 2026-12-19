@@ -1,6 +1,5 @@
 package com.lixui.text;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -24,7 +23,7 @@ class HarfBuzzLayoutTest {
         var newSize = dynamic.measure("AV Привет");
         assertEquals(oldSize.width(), newSize.width());
         assertEquals(oldSize.height(), newSize.height());
-        Assumptions.assumeTrue(dynamic.glyph('Ω') != null);
+        assertEquals(1, dynamic.layout("Ω", 0, 0).size());
         assertTrue(dynamic.atlasBytes() > fixed.atlasBytes());
         assertTrue(dynamic.usesBaseAtlas(dynamic.layout("AV", 0, 0)));
         assertFalse(dynamic.usesBaseAtlas(dynamic.layout("AΩ", 0, 0)));
@@ -35,7 +34,7 @@ class HarfBuzzLayoutTest {
     void arabicJoiningRetainsVisualOrderLigatureCaretsAndScaledOutlines() {
         FontData data = SystemFonts.find("Arial").or(() -> SystemFonts.find("DejaVu Sans")).orElseThrow();
         Font font = Font.loadDynamic(data, 24, List.of());
-        Assumptions.assumeTrue(font.preload("سلام") == 4);
+        assertEquals(4, font.preload("سلام"));
         TextLayout layout = font.layoutBlockRelative("سلام", TextStyle.DEFAULT);
         List<Integer> sources = new ArrayList<>();
         layout.forEachGlyph(null, (glyph, index) -> sources.add(index));
@@ -47,7 +46,11 @@ class HarfBuzzLayoutTest {
         assertSame(layout, font.layoutBlockRelative("سلام", TextStyle.DEFAULT));
         var ligature = layout.glyphs().get(1);
         assertTrue(font.rasterPage(ligature, 48).replacements().get(ligature.uv()).width() > 0);
-        assertEquals(layout.size(), font.measure("سلام"));
+        var measured = font.measure("سلام");
+        assertEquals(layout.lines().getFirst().width(), measured.width());
+        assertEquals(font.lineHeight(), measured.height());
+        measured.set(0, 0);
+        assertTrue(layout.size().width() > 0);
         var wrap = new TextStyle(layout.size().width() + 0.1f, 0, 0, TextOverflow.CLIP,
                 HorizontalAlignment.LEFT, VerticalAlignment.TOP);
         assertEquals(List.of(4, 9), font.layoutBlockRelative("سلام سلام", wrap).lines()

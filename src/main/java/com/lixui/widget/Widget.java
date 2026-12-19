@@ -73,7 +73,8 @@ public abstract class Widget {
     private Rect layoutInput;
     private boolean measureCached;
     private LayoutConstraints measureInput;
-    private Size measuredSize;
+    private float measuredWidth;
+    private float measuredHeight;
     private Transform translation;
     private RenderManager.PaintCache paintCache;
     private RenderManager.PaintCache subtreeCache;
@@ -470,20 +471,21 @@ public abstract class Widget {
      * constraint range.
      *
      * @param constraints available and required dimensions
-     * @return the measured size within the constraint range
-     * @throws NullPointerException if {@code constraints} is null
-     * @throws NullPointerException if {@link #onMeasure(LayoutConstraints)} returns null
+     * @return an independent, mutable size within the constraint range
+     * @throws NullPointerException if the constraints or the result of {@link #onMeasure(LayoutConstraints)} are null
      */
     public final Size measure(LayoutConstraints constraints) {
         Objects.requireNonNull(constraints, "constraints");
         if (measureCached && constraints.equals(measureInput)) {
-            return measuredSize;
+            return new Size(measuredWidth, measuredHeight);
         }
         Size measured = Objects.requireNonNull(onMeasure(constraints), "onMeasure result");
-        Size result = constraints.constrain(measured);
+        // A subclass can retain its intrinsic size, even when manager-level caching is disabled.
+        Size result = constraints.constrain(measured.width(), measured.height());
         if (measureCached) {
             measureInput = constraints;
-            measuredSize = result;
+            measuredWidth = result.width();
+            measuredHeight = result.height();
         }
         return result;
     }

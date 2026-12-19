@@ -411,6 +411,7 @@ public final class Font {
      * @param fallbacks additional faces in lookup order
      * @param pageBudget maximum extra page bytes, excluding the initial page and source data
      * @return font with bounded additional Unicode coverage
+     * @throws NullPointerException if a face or the fallback list is null
      * @throws IllegalArgumentException if the budget is negative or a font argument is invalid
      */
     public static Font loadDynamic(FontData primary, float pixelSize, List<FontData> fallbacks, long pageBudget) {
@@ -431,6 +432,7 @@ public final class Font {
      * @param fallbacks ordered alternative faces
      * @param pageBudget maximum additional atlas bytes
      * @return dynamic font using full OpenType shaping
+     * @throws NullPointerException if a face or the fallback list is null
      * @throws IllegalArgumentException if the size, face or budget is invalid
      * @throws IllegalStateException if HarfBuzz is unavailable
      */
@@ -447,7 +449,8 @@ public final class Font {
      * Bakes missing Unicode pages for a text sample without drawing or uploading them.
      *
      * @param sample characters to prepare, including supplementary characters
-     * @return number of distinct supported code points
+     * @return number of distinct code points available after loading pages within the budget
+     * @throws NullPointerException if the sample is null
      */
     public int preload(String sample) {
         return (int) sample.codePoints().distinct().filter(cp -> glyph(cp) != null).count();
@@ -531,6 +534,7 @@ public final class Font {
      * @param sample layout glyph identifying the page
      * @param height positive rasterization height in framebuffer pixels
      * @return physical page and glyph mappings
+     * @throws NullPointerException if a dynamic font needs a sample to identify the page and it is null
      * @throws IllegalArgumentException if the height is invalid or the atlas is too large
      */
     public RasterPage rasterPage(TextGlyph sample, float height) {
@@ -544,6 +548,7 @@ public final class Font {
      * @param sample layout glyph identifying the page
      * @param regions original UV regions to include
      * @return atlas and logical corrections including the distance field margins
+     * @throws NullPointerException if regions is null or a dynamic font receives a null sample
      * @throws IllegalStateException if outline conversion fails
      * @throws IllegalArgumentException if the generated page is too large
      */
@@ -691,11 +696,11 @@ public final class Font {
     }
 
     /**
-     * Returns the baked kerning adjustment between two code points.
+     * Returns the kerning adjustment for a pair of code points from the same face.
      *
      * @param first leading code point
      * @param second trailing code point
-     * @return the horizontal adjustment in logical UI units, or zero when no pair is baked
+     * @return the horizontal adjustment in logical UI units, or zero if the pair has no available adjustment
      */
     public float kerning(int first, int second) {
         if (dynamic != null && (baked(first) == null || baked(second) == null)) {
@@ -712,7 +717,7 @@ public final class Font {
     /**
      * Positions the glyph quads of a text block.
      * The origin is the top-left corner of the first line. Newlines start a new line and tabs
-     * advance by four spaces. Code points without a baked glyph are skipped.
+     * advance by four spaces. Dynamic fonts load missing pages on demand and skip unavailable glyphs.
      *
      * @param text text to lay out
      * @param x horizontal origin in logical UI units
@@ -730,7 +735,7 @@ public final class Font {
      * Multiline text aligns every line horizontally within the anchor: left edges share the anchor,
      * centers share the anchor, or right edges share the anchor. Vertically the whole block is
      * placed below, around or above the anchor. Newlines start a new line, tabs advance by four
-     * spaces and code points without a baked glyph are skipped.
+     * spaces and unavailable glyphs are skipped after any on-demand page loads.
      *
      * @param text text to lay out
      * @param x horizontal anchor in logical UI units
@@ -777,11 +782,11 @@ public final class Font {
     }
 
     /**
-     * Measures a text block using baked advances and kerning.
+     * Measures a text block using the font's shaping and kerning settings.
      * The height is the number of lines multiplied by {@link #lineHeight()}.
      *
      * @param text text to measure
-     * @return the non-negative width and height in logical UI units
+     * @return an independent size in logical UI units
      * @throws NullPointerException if {@code text} is null
      */
     public Size measure(String text) {
@@ -815,7 +820,7 @@ public final class Font {
      *
      * @param text text to measure
      * @param style layout options
-     * @return the measured width and height in logical UI units
+     * @return an independent size in logical UI units
      * @throws NullPointerException if an argument is null
      */
     public Size measure(String text, TextStyle style) {

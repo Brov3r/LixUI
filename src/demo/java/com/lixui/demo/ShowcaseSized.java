@@ -37,6 +37,12 @@ final class ShowcaseSized extends LayoutContainer {
         return new ShowcaseSized(content, width, height);
     }
 
+    /**
+     * Measures the child on each axis without a fixed dimension.
+     *
+     * @param constraints limits for the natural dimensions
+     * @return slot size combining fixed and measured dimensions
+     */
     @Override
     protected Size onMeasure(LayoutConstraints constraints) {
         float slotWidth = width == NATURAL ? constraints.maxWidth() : width;
@@ -46,6 +52,7 @@ final class ShowcaseSized extends LayoutContainer {
                 height == NATURAL ? natural.height() : height);
     }
 
+    /** Stretches the child to fill the assigned content area. */
     @Override
     protected void onLayout() {
         content.layout(new Rect(0, 0, contentWidth(), contentHeight()));

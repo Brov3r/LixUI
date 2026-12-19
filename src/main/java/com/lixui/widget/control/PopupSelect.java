@@ -35,7 +35,9 @@ abstract class PopupSelect extends Panel {
     private static final float ARROW_GAP = 8;
 
     private final List<SelectOption> options = new ArrayList<>();
-    private final IconSet icons = new IconSet("arrow-down-04.svg", "tick.svg");
+    // Both sizes are sampled in the same frame, so reloading one must keep the other alive.
+    private final IconSet fieldIcons = new IconSet("arrow-down-04.svg");
+    private final IconSet listIcons = new IconSet("tick.svg");
     private final OptionList optionList;
     private final Popup popup = new Popup();
 
@@ -49,16 +51,27 @@ abstract class PopupSelect extends Panel {
     protected PopupSelect() {
         setFocusable(true);
         optionList = new OptionList(new OptionList.SelectionModel() {
+            /**
+             * Reports selection for a popup row.
+             *
+             * @param index zero-based option index
+             * @return true if the row should display a selection mark
+             */
             @Override
             public boolean isSelected(int index) {
                 return isOptionSelected(index);
             }
 
+            /**
+             * Applies the field's selection policy to a popup row.
+             *
+             * @param index zero-based option index
+             */
             @Override
             public void activate(int index) {
                 activateOption(index);
             }
-        }, this::dismissPopup, icons, itemHeight, iconSize);
+        }, this::dismissPopup, listIcons, itemHeight, iconSize);
         popup.setContent(optionList);
     }
 
@@ -268,7 +281,6 @@ abstract class PopupSelect extends Panel {
         if (options.isEmpty() || context() == null || popup.isOpen()) {
             return;
         }
-        ensureIcons();
         optionList.setOptions(options);
         optionList.setHighlighted(initialHighlight());
         float listWidth = Math.max(0, bounds().width() - popup.padding() * 2);
@@ -352,9 +364,9 @@ abstract class PopupSelect extends Panel {
         Rect content = new Rect(padding, padding, contentWidth,
                 Math.max(0, localBounds().height() - padding * 2));
         drawFieldContent(renderer, content, color, state);
-        ensureIcons();
+        ensureFieldIcons();
         float arrowX = localBounds().width() - padding - iconSize;
-        renderer.icon(icons.get(0), new Rect(arrowX, (localBounds().height() - iconSize) / 2,
+        renderer.icon(fieldIcons.get(0), new Rect(arrowX, (localBounds().height() - iconSize) / 2,
                 iconSize, iconSize), ImageStyle.ICON, style.text(WidgetState.NORMAL));
     }
 
@@ -451,7 +463,8 @@ abstract class PopupSelect extends Panel {
     protected void onDetached() {
         closePopup();
         super.onDetached();
-        icons.release(context());
+        fieldIcons.release(context());
+        listIcons.release(context());
     }
 
     /**
@@ -461,7 +474,8 @@ abstract class PopupSelect extends Panel {
     protected void onContextChanged() {
         super.onContextChanged();
         closePopup();
-        icons.release(context());
+        fieldIcons.release(context());
+        listIcons.release(context());
     }
 
     private void activateOption(int index) {
@@ -474,14 +488,14 @@ abstract class PopupSelect extends Panel {
         activate(index);
     }
 
-    private void ensureIcons() {
+    private void ensureFieldIcons() {
         UiContext context = context();
         if (context == null) {
             return;
         }
         int size = Math.max(1, Math.round(iconSize * context.density()));
-        if (!icons.matches(context, size)) {
-            icons.reload(context, size);
+        if (!fieldIcons.matches(context, size)) {
+            fieldIcons.reload(context, size);
         }
     }
 

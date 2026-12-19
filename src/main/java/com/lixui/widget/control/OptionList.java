@@ -224,7 +224,6 @@ final class OptionList extends Widget {
         WidgetStyle style = style();
         Theme theme = context().theme();
         Font font = font();
-        ensureIcons();
         Color textColor = style == null ? theme.text() : style.text(WidgetState.NORMAL);
         Color disabledColor = style == null ? theme.textMuted() : style.disabledText();
         Color hoverColor = Color.mix(theme.surface(), theme.primary(), 0.18f);
@@ -258,7 +257,8 @@ final class OptionList extends Widget {
         Color color = option.isDisabled() ? disabledColor : textColor;
         float x = columnPadding;
         if (model.isSelected(index)) {
-            renderer.icon(icons.get(1), new Rect(x, top + (itemHeight - CHECK_SIZE) / 2,
+            ensureIcons();
+            renderer.icon(icons.get(0), new Rect(x, top + (itemHeight - CHECK_SIZE) / 2,
                     CHECK_SIZE, CHECK_SIZE), ImageStyle.ICON, theme.primary());
         }
         x += CHECK_SIZE + ICON_GAP;

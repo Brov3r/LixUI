@@ -2,7 +2,6 @@ package com.lixui.widget.control;
 
 import com.lixui.geometry.Rect;
 import com.lixui.graphics.Color;
-import com.lixui.graphics.GradientStop;
 import com.lixui.graphics.Paint;
 import com.lixui.input.InputState;
 import com.lixui.render.ImageData;
@@ -27,7 +26,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -97,7 +95,8 @@ class ImageTest {
             Image image = new Image(texture(manager, 2, 2));
             image.setBounds(new Rect(0, 0, 100, 60));
             image.setCircular(true);
-            image.setBorderColor(Color.rgb(200, 100, 50));
+            Color border = Color.rgb(200, 100, 50);
+            image.setBorderColor(border);
             image.setBorderWidth(4);
             manager.add(image);
             manager.render();
@@ -110,15 +109,11 @@ class ImageTest {
                     .map(Paint.RadialGradient.class::cast)
                     .toList();
 
-            assertFalse(gradients.isEmpty());
-            for (Paint.RadialGradient gradient : gradients) {
-                Color edge = gradient.stops().getLast().color();
-                for (GradientStop stop : gradient.stops()) {
-                    if (stop.color().a() == 0) {
-                        assertEquals(edge.toRgb(), stop.color().toRgb());
-                    }
-                }
-            }
+            assertEquals(1, gradients.size());
+            var stops = gradients.getFirst().stops();
+            assertEquals(border.withAlpha(0), stops.getFirst().color());
+            assertEquals(border, stops.getLast().color());
+            assertTrue(stops.stream().allMatch(stop -> stop.color().toRgb() == border.toRgb()));
         }
     }
 
@@ -309,6 +304,14 @@ class ImageTest {
         private Consumer<Texture> onReady;
         private int closeCount;
 
+        /**
+         * Saves a pending request for manual completion.
+         *
+         * @param request image source and decoding options
+         * @param onReady callback invoked by the test to deliver a texture
+         * @param onError unused failure callback
+         * @return handle that counts release requests
+         */
         @Override
         public ImageHandle load(ImageRequest request, Consumer<Texture> onReady,
                                 Consumer<Throwable> onError) {

@@ -94,6 +94,7 @@ class AvatarTest {
         Avatar avatar = new Avatar();
         avatar.addBadge("1");
         avatar.addBadge("2");
+        assertEquals(2, avatar.badges().size());
 
         avatar.clearBadges();
 

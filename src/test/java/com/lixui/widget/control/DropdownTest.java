@@ -11,6 +11,7 @@ import com.lixui.input.event.KeyPressed;
 import com.lixui.input.event.PointerPressed;
 import com.lixui.input.event.PointerReleased;
 import com.lixui.render.Viewport;
+import com.lixui.render.command.ImageCommand;
 import com.lixui.render.command.RoundedRectCommand;
 import com.lixui.theme.Theme;
 import com.lixui.theme.WidgetState;
@@ -36,6 +37,36 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DropdownTest {
     private static final Viewport VIEWPORT = TestViewports.LOGICAL;
+
+    @Test
+    void keepsTheFieldArrowAndSelectionMarkAliveTogetherUntilSubmission() {
+        TestBackend backend = new TestBackend();
+        try (WidgetManager manager = new WidgetManager(new InputState(), backend)) {
+            manager.resize(VIEWPORT);
+            Dropdown dropdown = dropdown();
+            dropdown.setSelectedIndex(0);
+            manager.add(dropdown);
+            manager.render();
+            click(manager, 60, 20);
+            manager.render();
+
+            var icons = backend.lastDrawList().commands().stream()
+                    .filter(ImageCommand.class::isInstance)
+                    .map(ImageCommand.class::cast)
+                    .map(ImageCommand::texture)
+                    .toList();
+            assertTrue(dropdown.isPopupOpen());
+            assertEquals(2, icons.size());
+            for (var icon : icons) {
+                assertTrue(backend.created().stream().anyMatch(texture -> texture == icon));
+                assertFalse(backend.destroyed().stream().anyMatch(texture -> texture == icon));
+            }
+            int uploads = backend.created().size();
+            manager.render();
+            assertEquals(uploads, backend.created().size());
+        }
+        assertEquals(backend.created().size(), backend.destroyed().size());
+    }
 
     @Test
     void opensAndSelectsAnOption() {
