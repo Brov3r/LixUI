@@ -2,6 +2,7 @@ package com.lixui.render.command;
 
 import com.lixui.geometry.Rect;
 import com.lixui.render.MeshVertex;
+import com.lixui.render.TransformedMask;
 
 import java.util.List;
 import java.util.Objects;
@@ -29,7 +30,9 @@ public record MaskBeginCommand(List<MeshVertex> vertices, Rect bounds, Rect clip
         Objects.requireNonNull(vertices, "vertices");
         Objects.requireNonNull(bounds, "bounds");
         Objects.requireNonNull(clip, "clip");
-        vertices = List.copyOf(vertices);
+        if (!(vertices instanceof TransformedMask)) {
+            vertices = List.copyOf(vertices);
+        }
         if (vertices.size() % 3 != 0) {
             throw new IllegalArgumentException("Mask vertices must contain complete triangles.");
         }

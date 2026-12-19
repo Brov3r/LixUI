@@ -684,8 +684,9 @@ public class Window extends ScrollPanel {
         if (widget.isPressed()) {
             return true;
         }
-        for (Widget child : widget.children()) {
-            if (isPressed(child)) {
+        List<Widget> children = widget.children();
+        for (int i = 0; i < children.size(); i++) {
+            if (isPressed(children.get(i))) {
                 return true;
             }
         }

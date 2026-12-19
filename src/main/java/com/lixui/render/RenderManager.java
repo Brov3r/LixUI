@@ -23,6 +23,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -48,6 +49,7 @@ public final class RenderManager {
     private final MaskMesh<Rect> rectangularMask = new MaskMesh<>();
     private final MaskMesh<Rect> roundedMask = new MaskMesh<>();
     private final MaskMesh<Point> ellipticalMask = new MaskMesh<>();
+    private final LinkedHashMap<Curve, List<MeshVertex>> curves = new LinkedHashMap<>(32, 0.75f, true);
     private Viewport viewport;
     private Rect logicalViewport = Rect.EMPTY;
     private Antialiasing antialiasing = Antialiasing.LOW;
@@ -1124,8 +1126,7 @@ public final class RenderManager {
         Objects.requireNonNull(paint, "paint");
         paint = applyOpacity(paint);
         ShapeTessellator.validateArc(center, radiusX, radiusY, startAngle, sweepAngle);
-        drawMesh(tessellator.fillArc(
-                center, radiusX, radiusY, startAngle, sweepAngle, meshPaint(paint)), paint);
+        drawCurve(Primitive.ARC, center, radiusX, radiusY, startAngle, sweepAngle, 0, paint);
     }
 
     /**
@@ -1151,8 +1152,7 @@ public final class RenderManager {
         paint = applyOpacity(paint);
         ShapeTessellator.validateRingSector(center, innerRadius, outerRadius,
                 startAngle, sweepAngle);
-        drawMesh(tessellator.fillRingSector(center, innerRadius, outerRadius,
-                startAngle, sweepAngle, meshPaint(paint)), paint);
+        drawCurve(Primitive.SECTOR, center, innerRadius, outerRadius, startAngle, sweepAngle, 0, paint);
     }
 
     /**
@@ -1269,7 +1269,7 @@ public final class RenderManager {
         paint = applyOpacity(paint);
         ShapeTessellator.validateEllipse(center, radiusX, radiusY);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokeEllipse(center, radiusX, radiusY, width, meshPaint(paint)), paint);
+        drawCurve(Primitive.ELLIPSE_OUTLINE, center, radiusX, radiusY, 0, 0, width, paint);
     }
 
     /**
@@ -1294,8 +1294,48 @@ public final class RenderManager {
         paint = applyOpacity(paint);
         ShapeTessellator.validateArc(center, radiusX, radiusY, startAngle, sweepAngle);
         ShapeTessellator.validateWidth(width);
-        drawMesh(tessellator.strokeArc(
-                center, radiusX, radiusY, startAngle, sweepAngle, width, meshPaint(paint)), paint);
+        drawCurve(Primitive.ARC_OUTLINE, center, radiusX, radiusY, startAngle, sweepAngle, width, paint);
+    }
+
+    private enum Primitive {
+        /** Filled elliptical arc. */
+        ARC,
+        /** Band between two arcs. */
+        SECTOR,
+        /** Closed ellipse stroke. */
+        ELLIPSE_OUTLINE,
+        /** Open arc stroke. */
+        ARC_OUTLINE
+    }
+
+    private record Curve(Primitive type, Point center, float a, float b, float start, float sweep,
+                         float width, Paint paint, float quality) {
+    }
+
+    private void drawCurve(Primitive type, Point center, float a, float b, float start, float sweep,
+                           float width, Paint paint) {
+        list();
+        ShapeTessellator builder = curveTessellator();
+        Paint fill = meshPaint(paint);
+        Curve key = new Curve(type, center, a, b, start, sweep, width, fill, builder.quality());
+        List<MeshVertex> vertices = curves.get(key);
+        if (vertices == null) {
+            vertices = switch (type) {
+                case ARC -> builder.fillArc(center, a, b, start, sweep, fill);
+                case SECTOR -> builder.fillRingSector(center, a, b, start, sweep, fill);
+                case ELLIPSE_OUTLINE -> builder.strokeEllipse(center, a, b, width, fill);
+                case ARC_OUTLINE -> builder.strokeArc(center, a, b, start, sweep, width, fill);
+            };
+            // Animated shapes and unusually dense gradients must not grow the cache indefinitely.
+            if (vertices.size() <= 1024) {
+                vertices = List.copyOf(vertices);
+                curves.put(key, vertices);
+                if (curves.size() > 64) {
+                    curves.pollFirstEntry();
+                }
+            }
+        }
+        drawMesh(vertices, paint);
     }
 
     /**
@@ -1362,7 +1402,7 @@ public final class RenderManager {
         Objects.requireNonNull(bounds, "bounds");
         ShapeTessellator.validateRadius(radius);
         DrawList target = list();
-        ShapeTessellator curves = maskTessellator();
+        ShapeTessellator curves = curveTessellator();
         target.pushMask(roundedMask.vertices(bounds, radius, radius, curves,
                 () -> curves.fillRoundedRect(bounds, radius, MASK_PAINT)));
     }
@@ -1381,7 +1421,7 @@ public final class RenderManager {
         Objects.requireNonNull(center, "center");
         ShapeTessellator.validateEllipse(center, radiusX, radiusY);
         DrawList target = list();
-        ShapeTessellator curves = maskTessellator();
+        ShapeTessellator curves = curveTessellator();
         target.pushMask(ellipticalMask.vertices(center, radiusX, radiusY, curves,
                 () -> curves.fillEllipse(center, radiusX, radiusY, MASK_PAINT)));
     }
@@ -1399,7 +1439,7 @@ public final class RenderManager {
         List<MeshVertex> vertices(T shape, float x, float y, ShapeTessellator curves,
                                   Supplier<List<MeshVertex>> build) {
             if (!shape.equals(geometry) || x != radiusX || y != radiusY || quality != curves.quality()) {
-                local = build.get();
+                local = List.copyOf(build.get());
                 geometry = shape;
                 radiusX = x;
                 radiusY = y;
@@ -1407,14 +1447,14 @@ public final class RenderManager {
                 transform = null;
             }
             if (!currentTransform().equals(transform)) {
-                positioned = List.copyOf(transformVertices(local));
+                positioned = currentTransform().isIdentity() ? local : new TransformedMask(local, currentTransform());
                 transform = currentTransform();
             }
             return positioned;
         }
     }
 
-    private ShapeTessellator maskTessellator() {
+    private ShapeTessellator curveTessellator() {
         Transform transform = currentTransform();
         double sx = viewport.scaleX();
         double sy = viewport.scaleY();
@@ -1436,7 +1476,8 @@ public final class RenderManager {
     public void pushMaskPolygon(List<Point> points) {
         Objects.requireNonNull(points, "points");
         DrawList target = list();
-        target.pushMask(transformVertices(tessellator.fillPolygon(points, MASK_PAINT)));
+        List<MeshVertex> local = tessellator.fillPolygon(points, MASK_PAINT);
+        target.pushMask(currentTransform().isIdentity() ? local : new TransformedMask(local, currentTransform()));
     }
 
     /**

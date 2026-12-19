@@ -36,7 +36,7 @@ public final class DrawList {
     private final List<DrawCommand> commands = new ArrayList<>();
     private final List<DrawCommand> commandView = Collections.unmodifiableList(commands);
     private final Deque<Rect> clips = new ArrayDeque<>();
-    private final Deque<MaskState> masks = new ArrayDeque<>();
+    private final Deque<DrawCommand> masks = new ArrayDeque<>();
     private Rect viewport;
 
     /**
@@ -142,11 +142,10 @@ public final class DrawList {
             throw new IllegalArgumentException("Mask vertices must contain complete triangles.");
         }
         Rect clip = clips.peek();
-        Rect bounds = boundsOf(vertices);
-        MaskState state = new MaskState(List.copyOf(vertices), null, bounds, Rect.EMPTY,
-                Transform.IDENTITY, clip);
+        Rect bounds = vertices instanceof TransformedMask mask ? mask.bounds() : boundsOf(vertices);
+        MaskBeginCommand state = new MaskBeginCommand(vertices, bounds, clip);
         masks.push(state);
-        commands.add(new MaskBeginCommand(state.vertices(), state.bounds(), state.clip()));
+        commands.add(state);
     }
 
     /**
@@ -179,9 +178,9 @@ public final class DrawList {
         Objects.requireNonNull(bounds, "bounds");
         Objects.requireNonNull(uv, "uv");
         Objects.requireNonNull(transform, "transform");
-        MaskState state = new MaskState(null, texture, bounds, uv, transform, clips.peek());
+        MaskTextureBeginCommand state = new MaskTextureBeginCommand(texture, bounds, uv, clips.peek(), transform);
         masks.push(state);
-        commands.add(new MaskTextureBeginCommand(texture, bounds, uv, state.clip(), transform));
+        commands.add(state);
     }
 
     boolean hasActiveMasks() {
@@ -197,10 +196,10 @@ public final class DrawList {
         if (masks.isEmpty()) {
             throw new IllegalStateException("Cannot pop without an active mask.");
         }
-        MaskState state = masks.pop();
-        if (state.vertices() != null) {
+        DrawCommand command = masks.pop();
+        if (command instanceof MaskBeginCommand state) {
             commands.add(new MaskEndCommand(state.vertices(), state.bounds(), state.clip()));
-        } else {
+        } else if (command instanceof MaskTextureBeginCommand state) {
             commands.add(new MaskTextureEndCommand(
                     state.texture(), state.bounds(), state.uv(), state.clip(), state.transform()));
         }
@@ -507,7 +506,4 @@ public final class DrawList {
         return new Rect(left, top, right - left, bottom - top);
     }
 
-    private record MaskState(List<MeshVertex> vertices, Texture texture,
-                             Rect bounds, Rect uv, Transform transform, Rect clip) {
-    }
 }

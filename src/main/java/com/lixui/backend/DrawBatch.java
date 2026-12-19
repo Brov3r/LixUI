@@ -6,6 +6,7 @@ import com.lixui.geometry.Transform;
 import com.lixui.graphics.Color;
 import com.lixui.graphics.Paint;
 import com.lixui.render.MeshVertex;
+import com.lixui.render.TransformedMask;
 import com.lixui.render.Texture;
 import com.lixui.render.Viewport;
 import com.lixui.render.command.DrawCommand;
@@ -245,7 +246,13 @@ public record DrawBatch<T extends Texture>(int firstVertex, int vertexCount, Rec
 
     private static void append(DrawCommand command, Viewport viewport, QuadGeometry.VertexSink sink) {
         switch (command) {
-            case MaskBeginCommand mask -> mesh(mask.vertices(), Transform.IDENTITY, sink);
+            case MaskBeginCommand mask -> {
+                if (mask.vertices() instanceof TransformedMask positioned) {
+                    mesh(positioned.local(), positioned.transform(), sink);
+                } else {
+                    mesh(mask.vertices(), Transform.IDENTITY, sink);
+                }
+            }
             case MaskEndCommand ignored -> throw new IllegalStateException("Mask pop reuses its push.");
             case MeshCommand mesh -> mesh(mesh.vertices(), mesh.transform(), sink);
             case MaskTextureBeginCommand mask -> QuadGeometry.append(mask.bounds(), 0, Color.WHITE,

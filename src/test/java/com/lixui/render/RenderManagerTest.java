@@ -509,6 +509,31 @@ class RenderManagerTest {
     }
 
     @Test
+    void positionsSharedMaskVerticesWithoutChangingEarlierCommands() {
+        TestBackend backend = new TestBackend();
+        RenderManager manager = new RenderManager(backend);
+        manager.resize(VIEWPORT);
+        manager.begin();
+        for (int x : new int[]{10, 30}) {
+            manager.pushTransform(new Transform(1, 0, x, 0, 1, 5));
+            manager.pushMaskRoundedRect(new Rect(0, 0, 40, 30), 4);
+            manager.popMask();
+            manager.popTransform();
+        }
+        manager.end();
+        var commands = backend.lastDrawList().commands();
+        var first = assertInstanceOf(MaskBeginCommand.class, commands.getFirst());
+        var second = assertInstanceOf(MaskBeginCommand.class, commands.get(2));
+        var a = assertInstanceOf(TransformedMask.class, first.vertices());
+        var b = assertInstanceOf(TransformedMask.class, second.vertices());
+        assertSame(a.local(), b.local());
+        assertEquals(20, b.getFirst().x() - a.getFirst().x(), 0.0001);
+        assertEquals(10, first.bounds().x());
+        assertEquals(30, second.bounds().x());
+        assertThrows(UnsupportedOperationException.class, () -> a.local().clear());
+    }
+
+    @Test
     void rejectsUnclosedMasksAndStartsTheNextFrameWithAnEmptyStack() {
         TestBackend backend = new TestBackend();
         RenderManager manager = new RenderManager(backend);
