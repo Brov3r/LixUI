@@ -269,6 +269,81 @@ class InputTest {
     }
 
     @Test
+    void maskedValuesKeepLiteralLikeDataAcrossConfigurationChanges() {
+        Input input = new Input();
+        input.setMask("7xx");
+        input.onCharTyped('7');
+        input.onCharTyped('2');
+        input.setMaxLength(2);
+        input.setAllowedCharacters(Input.CharacterKind.DIGITS);
+        input.setMask("7xx");
+        assertEquals("72", input.rawText());
+        assertEquals("772", input.text());
+    }
+
+    @Test
+    void supplementaryMaskLiteralsUseBothUtf16Units() {
+        Input input = new Input();
+        String icon = "\uD83D\uDE00";
+        input.setMask("x" + icon + "x");
+        input.setText("A" + icon + "B");
+        assertEquals("AB", input.rawText());
+        assertEquals(3, input.displayIndexForRaw(1));
+        assertEquals(1, input.rawIndexForDisplay(2));
+        input.setSelection(1, 2);
+        input.insertText(icon + "C", true);
+        assertEquals("AC", input.rawText());
+    }
+
+    @Test
+    void historyCannotRestoreTextRejectedByNewLimits() {
+        Input input = new Input("1234");
+        input.onKeyPressed(Key.BACKSPACE, Modifiers.NONE, false);
+        input.setMaxLength(3);
+        input.onKeyPressed(Key.Z, CTRL, false);
+        assertEquals("123", input.rawText());
+        input.setText("1");
+        input.onCharTyped('a');
+        input.onKeyPressed(Key.Z, CTRL, false);
+        input.setAllowedCharacters(Input.CharacterKind.DIGITS);
+        input.onKeyPressed(Key.Y, CTRL, false);
+        assertEquals("1", input.rawText());
+    }
+
+    @Test
+    void replacingASelectionWithItselfDoesNotFireAChange() {
+        Input input = new Input("e\u0301x");
+        assertEquals(2, input.caretForDisplay(1));
+        int[] changes = {0};
+        input.setOnChange(value -> changes[0]++);
+        input.selectAll();
+        input.insertText(input.rawText(), true);
+        assertFalse(input.hasSelection());
+        assertEquals(0, changes[0]);
+    }
+
+    @Test
+    void pastesIntoTheRemainingTokensOfAMixedMask() {
+        ClipboardPlatform platform = new ClipboardPlatform();
+        try (WidgetManager manager = manager(new TestBackend(), platform)) {
+            Input field = new Input();
+            field.setMask("aa-99");
+            field.setBounds(FIELD_BOUNDS);
+            manager.add(field);
+            manager.focus(field);
+            field.setText("AB");
+            field.setCaretIndex(2);
+            platform.clipboardText = "12";
+            manager.handle(new KeyPressed(Key.V, CTRL, false));
+            assertEquals("AB-12", field.text());
+            field.setSelection(1, 4);
+            platform.clipboardText = "C-34";
+            manager.handle(new KeyPressed(Key.V, CTRL, false));
+            assertEquals("AC-34", field.text());
+        }
+    }
+
+    @Test
     void formatsCustomMasksAndFiltersMaskTokens() {
         TestBackend backend = new TestBackend();
         try (WidgetManager manager = manager(backend, new ClipboardPlatform())) {

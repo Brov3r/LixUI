@@ -123,6 +123,24 @@ class InputCodeTest {
     }
 
     @Test
+    void structuralEditsCannotBypassLengthOrCharacterRestrictions() {
+        InputCode code = new InputCode("ab\ncd");
+        code.setMaxLength(6);
+        code.selectAll();
+        code.onKeyPressed(Key.TAB, Modifiers.NONE, false);
+        assertEquals("ab\ncd", code.text());
+        code.setMaxLength(0);
+        code.setAllowedCharacters(Input.CharacterKind.LETTERS);
+        code.onKeyPressed(Key.SLASH, new Modifiers(false, true, false, false), false);
+        assertEquals("ab\ncd", code.text());
+        code.setAllowedCharacters(Input.CharacterKind.values());
+        code.setText("    line");
+        code.setCaretIndex(2);
+        code.onKeyPressed(Key.ENTER, Modifiers.NONE, false);
+        assertEquals("  \n    line", code.text());
+    }
+
+    @Test
     void tabIndentsSelectedLinesAndShiftTabOutdentsThem() {
         Optional<FontData> data = SystemFonts.findDefault();
         Assumptions.assumeTrue(data.isPresent(), "No readable system font is installed.");
@@ -287,6 +305,33 @@ class InputCodeTest {
             code.setLineColumnPlacement(InputCode.LineColumnPlacement.NONE);
             manager.render();
             assertFalse(textColors(backend).contains(indicator));
+        }
+    }
+
+    @Test
+    void reusesVisibleGlyphPositionsAcrossSyntaxChangesAndHorizontalScrolling() {
+        Optional<FontData> data = SystemFonts.findDefault();
+        Assumptions.assumeTrue(data.isPresent(), "No readable system font is installed.");
+        TestBackend backend = new TestBackend();
+        try (WidgetManager manager = manager(backend)) {
+            manager.setDefaultFont(manager.context().createFont(data.get(), 16));
+            InputCode code = new InputCode("int a=1;".repeat(512) + "\t\uD83D\uDE00 return 42;");
+            code.setShowLineNumbers(false);
+            code.setBounds(CODE_BOUNDS);
+            manager.add(code);
+            manager.render();
+            TextCommand highlighted = textCommands(backend).getFirst();
+            assertTrue(code.horizontalScrollOffset() > 0);
+            assertTrue(highlighted.glyphs().size() < 150);
+            assertTrue(highlighted.colors().contains(
+                    InputCode.SyntaxColors.defaults(manager.context().theme()).number()));
+            code.setSyntaxHighlighting(false);
+            manager.render();
+            assertEquals(highlighted.glyphs(), textCommands(backend).getFirst().glyphs());
+            code.setCaretIndex(0);
+            manager.render();
+            assertEquals(0, code.horizontalScrollOffset());
+            assertTrue(textCommands(backend).getFirst().glyphs().size() < 150);
         }
     }
 

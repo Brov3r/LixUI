@@ -36,8 +36,11 @@ public class InputArea extends Input {
     private float horizontalScroll;
     private boolean viewportValid;
     private int viewportCaret;
+    private Font viewportFont;
     private String viewportText;
     private Rect viewportContent = Rect.EMPTY;
+    private long verticalRevision = -1;
+    private float preferredX;
 
     /**
      * Creates an empty text area.
@@ -78,8 +81,10 @@ public class InputArea extends Input {
             return;
         }
         this.wrap = wrap;
+        verticalRevision = -1;
         horizontalScroll = 0;
         viewportValid = false;
+        invalidateLayout();
     }
 
     /**
@@ -245,7 +250,7 @@ public class InputArea extends Input {
         TextLayout layout = font.layoutBlockRelative(displayText(), textStyle(content));
         float textLeft = content.x() - horizontalScroll;
         float textTop = content.y() - verticalScroll;
-        return rawIndexForDisplay(layout.caretIndexAt(x - textLeft, y - textTop));
+        return caretForDisplay(layout.caretIndexAt(x - textLeft, y - textTop));
     }
 
     /**
@@ -367,16 +372,22 @@ public class InputArea extends Input {
                              int displayCaret, float textLeft, float textTop) {
         Color textColor = widgetStyle.text(state());
         drawTextBackground(renderer, layout, widgetStyle, content, textLeft, textTop);
-        drawSelection(renderer, layout, widgetStyle,
-                displayIndexForRaw(selectionStart()), displayIndexForRaw(selectionEnd()),
-                textLeft, textTop);
+        if (hasSelection()) {
+            int first = layout.lineAtY(content.y() - textTop);
+            int last = layout.lineAtY(content.bottom() - textTop);
+            int start = Math.max(displayIndexForRaw(selectionStart()), layout.lines().get(first).start());
+            int end = Math.min(displayIndexForRaw(selectionEnd()), layout.lines().get(last).end());
+            if (start < end) {
+                drawSelection(renderer, layout, widgetStyle, start, end, textLeft, textTop);
+            }
+        }
         if (rawText().isEmpty()) {
             if (!placeholder().isEmpty()) {
                 renderer.text(font, placeholder(), textLeft, textTop,
                         placeholderColor(widgetStyle), textStyle);
             }
         } else {
-            drawText(renderer, font, layout, textStyle, displayText(), textColor,
+            drawText(renderer, font, layout, textStyle, layout.text(), textColor,
                     textLeft, textTop);
         }
         if (!isEnabled() || !isFocused() || hasSelection()
@@ -420,7 +431,7 @@ public class InputArea extends Input {
     protected void drawText(RenderManager renderer, Font font, TextLayout layout,
                             TextStyle textStyle, String display, Color textColor,
                             float textLeft, float textTop) {
-        renderer.text(font, display, textLeft, textTop, textColor, textStyle);
+        renderer.textLayout(layout, textLeft, textTop, index -> textColor);
     }
 
     /**
@@ -438,8 +449,8 @@ public class InputArea extends Input {
         if (content.isEmpty()) {
             return;
         }
-        String raw = rawText();
-        if (viewportValid && displayCaret == viewportCaret && raw == viewportText
+        if (viewportValid && displayCaret == viewportCaret && font == viewportFont
+                && layout.text().equals(viewportText)
                 && content.equals(viewportContent)) {
             // The pointer wheel may have moved the viewport away from the caret; keep it there
             // until the caret, the value or the viewport actually changes.
@@ -447,7 +458,8 @@ public class InputArea extends Input {
         }
         viewportValid = true;
         viewportCaret = displayCaret;
-        viewportText = raw;
+        viewportFont = font;
+        viewportText = layout.text();
         viewportContent = content;
         Point caret = layout.caretPosition(displayCaret);
         float maxY = Math.max(0, layout.size().height() - content.height());
@@ -484,6 +496,9 @@ public class InputArea extends Input {
         String display = displayText();
         TextLayout layout = font.layoutBlockRelative(display, textStyle(content));
         Point caret = layout.caretPosition(displayIndexForRaw(caretIndex()));
+        if (verticalRevision != caretRevision()) {
+            preferredX = caret.x();
+        }
         int lineIndex = lineIndexAt(layout, caret.y());
         int targetLine = lineIndex + lineDelta;
         int displayTarget;
@@ -493,9 +508,15 @@ public class InputArea extends Input {
             displayTarget = display.length();
         } else {
             TextLine line = layout.lines().get(targetLine);
-            displayTarget = layout.caretIndexAt(caret.x(), line.y() + layout.lineHeight() / 2);
+            displayTarget = layout.caretIndexAt(preferredX, line.y() + layout.lineHeight() / 2);
+            if (displayTarget == line.end() && targetLine + 1 < layout.lines().size()
+                    && layout.lines().get(targetLine + 1).start() == displayTarget) {
+                // At a hard wrap the shared boundary belongs to the following visual row.
+                displayTarget = display.offsetByCodePoints(displayTarget, -1);
+            }
         }
-        moveCaret(rawIndexForDisplay(displayTarget), extend);
+        moveCaret(caretForDisplay(displayTarget), extend);
+        verticalRevision = caretRevision();
     }
 
     private void moveToLineEdge(boolean start, boolean command, boolean extend) {
@@ -542,11 +563,6 @@ public class InputArea extends Input {
      * @return the clamped zero-based line index
      */
     protected static int lineIndexAt(TextLayout layout, float y) {
-        if (layout.lines().size() <= 1) {
-            return 0;
-        }
-        float top = layout.lines().getFirst().y();
-        int index = (int) Math.floor((y - top) / layout.lineHeight());
-        return Math.clamp(index, 0, layout.lines().size() - 1);
+        return layout.lineAtY(y);
     }
 }

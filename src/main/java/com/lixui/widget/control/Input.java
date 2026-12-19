@@ -82,6 +82,8 @@ public class Input extends Panel {
     private Color selectionColor;
     private int caret;
     private int anchor;
+    private long caretRevision;
+    private BreakIterator boundaries;
     private float scrollX;
     private boolean dragging;
     private double blinkStart;
@@ -174,6 +176,7 @@ public class Input extends Panel {
      */
     public final void setSecret(boolean secret) {
         this.secret = secret;
+        invalidateLayout();
         resetBlink();
     }
 
@@ -197,6 +200,7 @@ public class Input extends Panel {
             throw new IllegalArgumentException("Secret character must be printable.");
         }
         this.secretCharacter = secretCharacter;
+        invalidateLayout();
     }
 
     /**
@@ -223,9 +227,11 @@ public class Input extends Panel {
         String previous = text();
         String nextMask = mask.isEmpty() ? null : mask;
         boolean changedMask = !Objects.equals(nextMask, this.mask);
+        boolean previouslyUnmasked = this.mask == null;
         this.mask = nextMask;
         maskSlots = nextMask == null ? List.of() : parseMask(nextMask);
-        String normalized = parseMaskedInput(this.text, valueLimit());
+        String normalized = previouslyUnmasked ? parseMaskedInput(this.text, valueLimit())
+                : normalizeRaw(this.text);
         this.text = normalized;
         caret = normalized.length();
         anchor = caret;
@@ -257,18 +263,25 @@ public class Input extends Panel {
     /**
      * Restricts the field to the supplied character categories.
      * Passing no categories rejects every character. Existing text, pasted text and typed characters
-     * are filtered, and mask tokens are applied on top of the restriction.
+     * are filtered, and mask tokens are applied on top of the restriction. Narrowing the accepted
+     * categories clears the edit history.
      *
      * @param kinds accepted character categories, or no arguments to reject all characters
      * @throws NullPointerException if the array or one of its entries is null
      */
     public final void setAllowedCharacters(CharacterKind... kinds) {
         Objects.requireNonNull(kinds, "kinds");
-        allowedCharacters.clear();
+        Set<CharacterKind> next = EnumSet.noneOf(CharacterKind.class);
         for (CharacterKind kind : kinds) {
-            allowedCharacters.add(Objects.requireNonNull(kind, "kind"));
+            next.add(Objects.requireNonNull(kind, "kind"));
         }
-        String normalized = parseMaskedInput(this.text, valueLimit());
+        if (!next.containsAll(allowedCharacters)) {
+            undoHistory.clear();
+            redoHistory.clear();
+        }
+        allowedCharacters.clear();
+        allowedCharacters.addAll(next);
+        String normalized = normalizeRaw(text);
         boolean changed = !normalized.equals(this.text);
         this.text = normalized;
         caret = clampIndex(normalized, caret);
@@ -299,6 +312,7 @@ public class Input extends Panel {
      */
     public final void setPlaceholder(String placeholder) {
         this.placeholder = normalizeSingleLine(Objects.requireNonNull(placeholder, "placeholder"));
+        invalidateLayout();
     }
 
     /**
@@ -334,7 +348,7 @@ public class Input extends Panel {
     /**
      * Limits the number of Unicode code points stored by the field.
      * Mask literals are not counted. A positive limit truncates the current value immediately.
-     * Zero removes the limit.
+     * History entries exceeding the limit are discarded. Zero removes the limit.
      *
      * @param maxLength non-negative maximum length in code points, or zero for no limit
      * @throws IllegalArgumentException if the limit is negative
@@ -343,8 +357,12 @@ public class Input extends Panel {
         if (maxLength < 0) {
             throw new IllegalArgumentException("Maximum length must be non-negative.");
         }
+        if (maxLength > 0 && maxLength < valueLimit()) {
+            undoHistory.removeIf(state -> countCodePoints(state.text()) > maxLength);
+            redoHistory.removeIf(state -> countCodePoints(state.text()) > maxLength);
+        }
         this.maxLength = maxLength;
-        String limited = parseMaskedInput(text, valueLimit());
+        String limited = truncateToCodePoints(text, valueLimit());
         if (limited.equals(text)) {
             return;
         }
@@ -642,7 +660,7 @@ public class Input extends Panel {
         Rect contentClip = new Rect(origin.x() + content.x(), origin.y() + content.y(),
                 content.width(), content.height());
         renderer.withClip(contentClip,
-                () -> drawContent(renderer, frame, layout, font, widgetStyle, display,
+                () -> drawContent(renderer, frame, layout, font, widgetStyle,
                         displayCaret, textLeft, textTop, caretWidth));
     }
 
@@ -929,7 +947,7 @@ public class Input extends Panel {
     }
 
     private void drawContent(RenderManager renderer, FrameInfo frame, TextLayout layout,
-                             Font font, WidgetStyle widgetStyle, String display,
+                             Font font, WidgetStyle widgetStyle,
                              int displayCaret, float textLeft, float textTop, float caretWidth) {
         Color textColor = widgetStyle.text(state());
         drawSelection(renderer, layout, widgetStyle,
@@ -941,7 +959,7 @@ public class Input extends Panel {
                         TextStyle.DEFAULT);
             }
         } else {
-            renderer.text(font, display, textLeft, textTop, textColor, TextStyle.DEFAULT);
+            renderer.textLayout(layout, textLeft, textTop, index -> textColor);
         }
         if (!isEnabled() || !isFocused() || hasSelection()
                 || !isCaretVisible(frame.elapsedSeconds())) {
@@ -1065,7 +1083,7 @@ public class Input extends Panel {
         TextLayout layout = font.layoutBlockRelative(display, TextStyle.DEFAULT);
         float textLeft = content.x() - scrollX + horizontalOffset(layout, content);
         float textTop = content.y() + (content.height() - layout.size().height()) / 2;
-        return clampIndex(rawIndexForDisplay(layout.caretIndexAt(x - textLeft, y - textTop)));
+        return caretForDisplay(layout.caretIndexAt(x - textLeft, y - textTop));
     }
 
     private void selectWordAt(int index) {
@@ -1236,13 +1254,12 @@ public class Input extends Panel {
         }
         String before = text.substring(0, start);
         String after = text.substring(end);
-        String extracted = pasted ? parseMaskedInput(sanitized, Integer.MAX_VALUE) : sanitized;
-        String accepted = filterForMaskSlots(extracted, countCodePoints(before));
-        accepted = truncateToCodePoints(accepted, insertionAllowance(start, end));
+        int filled = countCodePoints(before);
+        String accepted = parseMaskSlots(sanitized, insertionAllowance(start, end), filled, pasted);
         if (accepted.isEmpty()) {
             return true;
         }
-        String normalized = parseMaskedInput(before + accepted + after, valueLimit());
+        String normalized = parseMaskSlots(before + accepted + after, valueLimit(), 0, false);
         int target = Math.min(countCodePoints(normalized),
                 countCodePoints(before) + countCodePoints(accepted));
         int position = normalized.offsetByCodePoints(0, target);
@@ -1254,14 +1271,14 @@ public class Input extends Panel {
         if (maxLength == 0) {
             return Integer.MAX_VALUE;
         }
-        int removed = countCodePoints(text.substring(start, end));
+        int removed = text.codePointCount(start, end);
         return Math.max(0, maxLength - (countCodePoints(text) - removed));
     }
 
     private int insertionAllowance(int start, int end) {
         int allowed = allowance(start, end);
         if (!maskSlots.isEmpty()) {
-            int removed = countCodePoints(text.substring(start, end));
+            int removed = text.codePointCount(start, end);
             int filled = countCodePoints(text) - removed;
             allowed = Math.min(allowed, Math.max(0, maskTokenCount() - filled));
         }
@@ -1325,7 +1342,7 @@ public class Input extends Panel {
         int position = 0;
         for (MaskSlot slot : maskSlots) {
             if (slot.literal()) {
-                formatted.append(slot.symbol());
+                formatted.appendCodePoint(slot.symbol());
                 continue;
             }
             if (position >= text.length()) {
@@ -1357,15 +1374,30 @@ public class Input extends Panel {
         if (maskSlots.isEmpty()) {
             return truncateToCodePoints(filterAllowed(input), limit);
         }
+        return parseMaskSlots(input, limit, 0, true);
+    }
+
+    private String normalizeRaw(String value) {
+        return maskSlots.isEmpty() ? truncateToCodePoints(filterAllowed(value), valueLimit())
+                : parseMaskSlots(value, valueLimit(), 0, false);
+    }
+
+    private String parseMaskSlots(String input, int limit, int filled, boolean formatted) {
         StringBuilder result = new StringBuilder();
         int inputIndex = 0;
         int written = 0;
         for (MaskSlot slot : maskSlots) {
+            if (filled > 0) {
+                if (!slot.literal()) {
+                    filled--;
+                }
+                continue;
+            }
             if (written >= limit) {
                 break;
             }
             if (slot.literal()) {
-                if (inputIndex < input.length()) {
+                if (formatted && inputIndex < input.length()) {
                     int codepoint = input.codePointAt(inputIndex);
                     if (codepoint == slot.symbol()) {
                         inputIndex += Character.charCount(codepoint);
@@ -1389,40 +1421,6 @@ public class Input extends Panel {
             }
         }
         return result.toString();
-    }
-
-    private String filterForMaskSlots(String value, int filledTokens) {
-        StringBuilder result = new StringBuilder();
-        int maskIndex = maskIndexForRaw(filledTokens);
-        int inputIndex = 0;
-        while (maskIndex < maskSlots.size() && inputIndex < value.length()) {
-            MaskSlot slot = maskSlots.get(maskIndex);
-            if (slot.literal()) {
-                maskIndex++;
-                continue;
-            }
-            int codepoint = value.codePointAt(inputIndex);
-            inputIndex += Character.charCount(codepoint);
-            if (allows(codepoint) && slot.accepts(codepoint)) {
-                result.appendCodePoint(codepoint);
-                maskIndex++;
-            }
-        }
-        return result.toString();
-    }
-
-    private int maskIndexForRaw(int filledTokens) {
-        int tokens = 0;
-        for (int index = 0; index < maskSlots.size(); index++) {
-            if (maskSlots.get(index).literal()) {
-                continue;
-            }
-            if (tokens == filledTokens) {
-                return index;
-            }
-            tokens++;
-        }
-        return maskSlots.size();
     }
 
     private String filterAllowed(String value) {
@@ -1478,7 +1476,7 @@ public class Input extends Panel {
         int position = 0;
         for (MaskSlot slot : maskSlots) {
             if (slot.literal()) {
-                display++;
+                display += Character.charCount(slot.symbol());
                 continue;
             }
             if (position >= clamped) {
@@ -1517,7 +1515,7 @@ public class Input extends Panel {
                 if (index <= display) {
                     return position;
                 }
-                display++;
+                display += Character.charCount(slot.symbol());
                 continue;
             }
             if (position >= text.length()) {
@@ -1540,8 +1538,9 @@ public class Input extends Panel {
     private static List<MaskSlot> parseMask(String value) {
         List<MaskSlot> slots = new ArrayList<>();
         boolean escaped = false;
-        for (int index = 0; index < value.length(); index++) {
-            char character = value.charAt(index);
+        for (int index = 0; index < value.length(); ) {
+            int character = value.codePointAt(index);
+            index += Character.charCount(character);
             if (escaped) {
                 slots.add(MaskSlot.literal(character));
                 escaped = false;
@@ -1559,16 +1558,16 @@ public class Input extends Panel {
         return List.copyOf(slots);
     }
 
-    private static boolean isMaskToken(char character) {
+    private static boolean isMaskToken(int character) {
         return character == 'x' || character == '9' || character == 'a' || character == '*';
     }
 
-    private record MaskSlot(boolean literal, char symbol) {
-        private static MaskSlot literal(char symbol) {
+    private record MaskSlot(boolean literal, int symbol) {
+        private static MaskSlot literal(int symbol) {
             return new MaskSlot(true, symbol);
         }
 
-        private static MaskSlot token(char symbol) {
+        private static MaskSlot token(int symbol) {
             return new MaskSlot(false, symbol);
         }
 
@@ -1588,14 +1587,15 @@ public class Input extends Panel {
 
     /**
      * Replaces the stored value and selection while recording an undo step.
-     * Subclasses can use this for structural edits such as line indentation.
+     * Subclasses can use this for structural edits such as line indentation. An edit that
+     * violates the length limit, character restrictions or mask is rejected as a whole.
      *
      * @param value new stored value
      * @param newCaret new caret index
      * @param newAnchor new selection anchor
      */
     protected final void replaceValue(String value, int newCaret, int newAnchor) {
-        if (!isEnabled() || readOnly) {
+        if (!isEnabled() || readOnly || !value.equals(normalizeRaw(value))) {
             return;
         }
         applyEdit(value, newCaret, newAnchor);
@@ -1604,7 +1604,12 @@ public class Input extends Panel {
     private void applyEdit(String updated, int newCaret, int newAnchor) {
         int nextCaret = clampIndex(updated, newCaret);
         int nextAnchor = clampIndex(updated, newAnchor);
-        if (updated.equals(text) && nextCaret == caret && nextAnchor == anchor) {
+        if (updated.equals(text)) {
+            if (nextCaret != caret || nextAnchor != anchor) {
+                caret = nextCaret;
+                anchor = nextAnchor;
+                resetBlink();
+            }
             return;
         }
         pushHistory();
@@ -1748,6 +1753,8 @@ public class Input extends Panel {
     }
 
     private void notifyChange() {
+        boundaries = null;
+        invalidateLayout();
         if (onChange != null) {
             onChange.accept(text());
         }
@@ -1755,7 +1762,12 @@ public class Input extends Panel {
     }
 
     private void resetBlink() {
+        caretRevision++;
         blinkStart = lastElapsed;
+    }
+
+    final long caretRevision() {
+        return caretRevision;
     }
 
     /**
@@ -1787,9 +1799,7 @@ public class Input extends Panel {
         if (position <= 0) {
             return 0;
         }
-        BreakIterator iterator = BreakIterator.getCharacterInstance(Locale.ROOT);
-        iterator.setText(text);
-        return iterator.preceding(position);
+        return characterBoundaries().preceding(position);
     }
 
     private int nextIndex(int index) {
@@ -1797,10 +1807,24 @@ public class Input extends Panel {
         if (position >= text.length()) {
             return text.length();
         }
-        BreakIterator iterator = BreakIterator.getCharacterInstance(Locale.ROOT);
-        iterator.setText(text);
-        int next = iterator.following(position);
+        int next = characterBoundaries().following(position);
         return next == BreakIterator.DONE ? text.length() : next;
+    }
+
+    private BreakIterator characterBoundaries() {
+        if (boundaries == null) {
+            boundaries = BreakIterator.getCharacterInstance(Locale.ROOT);
+            boundaries.setText(text);
+        }
+        return boundaries;
+    }
+
+    final int caretForDisplay(int displayIndex) {
+        int index = rawIndexForDisplay(displayIndex);
+        if (index == 0 || index == text.length() || characterBoundaries().isBoundary(index)) {
+            return index;
+        }
+        return nextIndex(index);
     }
 
     private void trackClick(float x, float y) {

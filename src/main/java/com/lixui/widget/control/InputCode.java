@@ -223,6 +223,7 @@ public class InputCode extends InputArea {
      */
     public final void setShowLineNumbers(boolean showLineNumbers) {
         this.showLineNumbers = showLineNumbers;
+        invalidateLayout();
     }
 
     /**
@@ -443,6 +444,7 @@ public class InputCode extends InputArea {
      */
     public final void setLineColumnPlacement(LineColumnPlacement lineColumnPlacement) {
         this.lineColumnPlacement = Objects.requireNonNull(lineColumnPlacement, "lineColumnPlacement");
+        invalidateLayout();
     }
 
     /**
@@ -599,6 +601,7 @@ public class InputCode extends InputArea {
             throw new IllegalArgumentException("Gutter padding must be finite and non-negative.");
         }
         this.gutterPadding = gutterPadding;
+        invalidateLayout();
     }
 
     /**
@@ -829,7 +832,7 @@ public class InputCode extends InputArea {
                 int lineIndex = lineIndexAt(layout,
                         layout.caretPosition(displayIndexForRaw(caretIndex())).y());
                 TextLine line = layout.lines().get(lineIndex);
-                renderer.rect(new Rect(textLeft, textTop + line.y(), content.width(),
+                renderer.rect(new Rect(content.x(), textTop + line.y(), content.width(),
                         layout.lineHeight()), color);
             }
         }
@@ -991,8 +994,7 @@ public class InputCode extends InputArea {
     private static int[] visibleLineRange(TextLayout layout, Rect content, float textTop) {
         int size = layout.lines().size();
         int first = lineIndexAt(layout, content.y() - textTop);
-        int last = lineIndexAt(layout, Math.max(content.y() - textTop,
-                content.bottom() - textTop - 1)) + 1;
+        int last = lineIndexAt(layout, Math.nextDown(content.bottom() - textTop)) + 1;
         last = Math.min(size, Math.max(first + 1, last));
         return new int[]{Math.min(first, size - 1), last};
     }
@@ -1059,46 +1061,25 @@ public class InputCode extends InputArea {
         }
         SyntaxColors colors = syntaxColors == null ? SyntaxColors.defaults(theme) : syntaxColors;
         List<CodeSpan> spans = spansFor(display);
-        WidgetStyle widgetStyle = resolvedStyle();
-        Rect content = widgetStyle == null ? localBounds() : textRect(widgetStyle);
-        int[] visible = visibleLineRange(layout, content, textTop);
-        int spanIndex = 0;
-        if (visible[0] < layout.lines().size()) {
-            int firstStart = layout.lines().get(visible[0]).start();
-            while (spanIndex < spans.size() && spans.get(spanIndex).end() <= firstStart) {
-                spanIndex++;
+        renderer.textLayout(layout, textLeft, textTop, index ->
+                colorFor(tokenAt(spans, index), textColor, colors));
+    }
+
+    private static TokenKind tokenAt(List<CodeSpan> spans, int index) {
+        int low = 0;
+        int high = spans.size();
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            CodeSpan span = spans.get(mid);
+            if (index < span.start()) {
+                high = mid;
+            } else if (index >= span.end()) {
+                low = mid + 1;
+            } else {
+                return span.kind();
             }
         }
-        for (int lineIndex = visible[0]; lineIndex < visible[1]; lineIndex++) {
-            TextLine line = layout.lines().get(lineIndex);
-            int lineStart = line.start();
-            int lineEnd = line.end();
-            if (lineStart >= lineEnd) {
-                continue;
-            }
-            while (spanIndex < spans.size() && spans.get(spanIndex).end() <= lineStart) {
-                spanIndex++;
-            }
-            float lineY = textTop + line.y();
-            for (int index = spanIndex;
-                    index < spans.size() && spans.get(index).start() < lineEnd; index++) {
-                CodeSpan span = spans.get(index);
-                int start = Math.max(span.start(), lineStart);
-                int end = Math.min(span.end(), lineEnd);
-                if (start >= end) {
-                    continue;
-                }
-                float x = textLeft + line.x()
-                        + font.measure(display.substring(lineStart, start)).width();
-                if (start > lineStart) {
-                    x += font.letterSpacing()
-                            + font.kerning(display.codePointBefore(start),
-                            display.codePointAt(start));
-                }
-                renderer.text(font, display.substring(start, end), x, lineY,
-                        colorFor(span.kind(), textColor, colors), TextStyle.DEFAULT);
-            }
-        }
+        return TokenKind.TEXT;
     }
 
     private void drawGutter(RenderManager renderer) {
@@ -1320,7 +1301,7 @@ public class InputCode extends InputArea {
         String raw = rawText();
         int start = lineStart(raw, selectionStart());
         int end = start;
-        while (end < raw.length() && (raw.charAt(end) == ' ' || raw.charAt(end) == '\t')) {
+        while (end < selectionStart() && (raw.charAt(end) == ' ' || raw.charAt(end) == '\t')) {
             end++;
         }
         insertText("\n" + raw.substring(start, end), false);

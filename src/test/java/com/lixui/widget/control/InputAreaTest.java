@@ -75,6 +75,28 @@ class InputAreaTest {
     }
 
     @Test
+    void verticalMovementRemembersTheColumnAcrossAShortLine() {
+        Optional<FontData> data = SystemFonts.findDefault();
+        Assumptions.assumeTrue(data.isPresent(), "No readable system font is installed.");
+        try (WidgetManager manager = manager(new TestBackend())) {
+            manager.setDefaultFont(manager.context().createFont(data.get(), 16));
+            InputArea area = new InputArea("abcd\nx\nabcd");
+            area.setBounds(AREA_BOUNDS);
+            manager.add(area);
+            area.setCaretIndex(3);
+            area.onKeyPressed(Key.DOWN, Modifiers.NONE, false);
+            assertEquals(6, area.caretIndex());
+            area.onKeyPressed(Key.DOWN, SHIFT, false);
+            assertEquals(10, area.caretIndex());
+            assertEquals(6, area.selectionStart());
+            area.onKeyPressed(Key.UP, Modifiers.NONE, false);
+            area.onKeyPressed(Key.HOME, Modifiers.NONE, false);
+            area.onKeyPressed(Key.UP, Modifiers.NONE, false);
+            assertEquals(0, area.caretIndex());
+        }
+    }
+
+    @Test
     void wrapsLongLinesAcrossSeveralRows() {
         Optional<FontData> data = SystemFonts.findDefault();
         Assumptions.assumeTrue(data.isPresent(), "No readable system font is installed.");
