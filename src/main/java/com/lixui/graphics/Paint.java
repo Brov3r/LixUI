@@ -8,6 +8,8 @@ import java.util.Objects;
 /**
  * A fill or stroke paint: a solid color, a linear gradient, or a radial gradient.
  * Gradients use two or more ordered stops and can be evaluated on the CPU for geometry tessellation.
+ * Colors interpolate in premultiplied sRGB to avoid dark fringes at transparent stops.
+ * At coincident stops the last color at that offset wins.
  */
 public sealed interface Paint permits Paint.Solid, Paint.LinearGradient, Paint.RadialGradient {
     /**
@@ -104,25 +106,34 @@ public sealed interface Paint permits Paint.Solid, Paint.LinearGradient, Paint.R
 
     private static Color interpolate(List<GradientStop> stops, float position) {
         GradientStop first = stops.get(0);
-        if (position <= first.offset()) {
+        if (position < first.offset()) {
             return first.color();
         }
         GradientStop last = stops.get(stops.size() - 1);
         if (position >= last.offset()) {
             return last.color();
         }
-        for (int index = 1; index < stops.size(); index++) {
-            GradientStop right = stops.get(index);
-            if (position < right.offset()) {
-                GradientStop left = stops.get(index - 1);
-                float span = right.offset() - left.offset();
-                if (span <= 0) {
-                    return right.color();
-                }
-                return Color.mix(left.color(), right.color(), (position - left.offset()) / span);
+        int low = 0;
+        int high = stops.size() - 1;
+        while (low + 1 < high) {
+            int mid = (low + high) >>> 1;
+            if (position < stops.get(mid).offset()) {
+                high = mid;
+            } else {
+                low = mid;
             }
         }
-        return last.color();
+        GradientStop left = stops.get(low);
+        GradientStop right = stops.get(high);
+        Color a = left.color();
+        Color b = right.color();
+        float amount = (position - left.offset()) / (right.offset() - left.offset());
+        if (amount <= 0 || a.a() == b.a()) {
+            return Color.mix(a, b, amount);
+        }
+        float rightWeight = b.a() * amount;
+        float alpha = a.a() * (1 - amount) + rightWeight;
+        return alpha == 0 ? b : Color.mix(a, b, rightWeight / alpha).withAlpha(alpha);
     }
 
     /**
@@ -191,11 +202,11 @@ public sealed interface Paint permits Paint.Solid, Paint.LinearGradient, Paint.R
         @Override
         public Color colorAt(Point point) {
             Objects.requireNonNull(point, "point");
-            float dx = end.x() - start.x();
-            float dy = end.y() - start.y();
-            float position = ((point.x() - start.x()) * dx + (point.y() - start.y()) * dy)
+            double dx = (double) end.x() - start.x();
+            double dy = (double) end.y() - start.y();
+            double position = (((double) point.x() - start.x()) * dx + ((double) point.y() - start.y()) * dy)
                     / (dx * dx + dy * dy);
-            return interpolate(stops, position);
+            return interpolate(stops, (float) position);
         }
     }
 
@@ -234,9 +245,9 @@ public sealed interface Paint permits Paint.Solid, Paint.LinearGradient, Paint.R
         @Override
         public Color colorAt(Point point) {
             Objects.requireNonNull(point, "point");
-            float dx = point.x() - center.x();
-            float dy = point.y() - center.y();
-            return interpolate(stops, (float) Math.hypot(dx, dy) / radius);
+            double dx = (double) point.x() - center.x();
+            double dy = (double) point.y() - center.y();
+            return interpolate(stops, (float) (Math.hypot(dx, dy) / radius));
         }
     }
 }

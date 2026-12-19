@@ -65,6 +65,25 @@ class PaintTest {
     }
 
     @Test
+    void resolvesCoincidentFirstStopsAndTransparentTransitions() {
+        Paint paint = Paint.linear(new Point(0, 0), new Point(4, 0),
+                new GradientStop(0, GREEN), new GradientStop(0, RED), new GradientStop(1, Color.TRANSPARENT));
+        assertEquals(GREEN, paint.colorAt(new Point(-1, 0)));
+        assertEquals(RED, paint.colorAt(new Point(0, 0)));
+        assertEquals(RED.withAlpha(0.5f), paint.colorAt(new Point(2, 0)));
+        assertEquals(Color.TRANSPARENT, paint.colorAt(new Point(4, 0)));
+    }
+
+    @Test
+    void projectsGradientsAcrossExtremeFiniteRanges() {
+        for (float extent : new float[]{Float.MAX_VALUE, Float.MIN_NORMAL}) {
+            Paint paint = Paint.linear(new Point(-extent, 0), new Point(extent, 0),
+                    new GradientStop(0, RED), new GradientStop(1, BLUE));
+            assertEquals(new Color(0.5f, 0, 0.5f, 1), paint.colorAt(new Point(0, 0)));
+        }
+    }
+
+    @Test
     void rejectsInvalidPaintDefinitions() {
         assertThrows(NullPointerException.class, () -> Paint.solid(null));
         assertThrows(NullPointerException.class,
