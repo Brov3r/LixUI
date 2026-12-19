@@ -34,6 +34,11 @@ public final class VulkanDemo {
             if (Arrays.asList(args).contains("--stress")) {
                 renderer.scene().enableInteractiveStress();
             }
+            if (Arrays.asList(args).contains("--rotation")) {
+                renderer.scene().showRotation();
+            } else if (!Arrays.asList(args).contains("--stress")) {
+                renderer.scene().showRendering();
+            }
             window.show();
             while (!window.shouldClose()) {
                 GLFW.glfwPollEvents();

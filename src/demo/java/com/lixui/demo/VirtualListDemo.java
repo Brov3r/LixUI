@@ -11,13 +11,17 @@ import com.lixui.text.TextOverflow;
 import com.lixui.text.TextStyle;
 import com.lixui.text.VerticalAlignment;
 import com.lixui.theme.Theme;
+import com.lixui.widget.FrameInfo;
 import com.lixui.widget.Widget;
+import com.lixui.widget.control.Button;
 import com.lixui.widget.control.Label;
 import com.lixui.widget.container.SplitPanel;
 import com.lixui.widget.container.VirtualList;
+import com.lixui.widget.layout.Flow;
 import com.lixui.widget.layout.VBox;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -117,25 +121,79 @@ final class VirtualListDemo {
         VirtualList list = new VirtualList();
         list.setSelectionMode(VirtualList.SelectionMode.SINGLE);
         list.setRowHeight(32);
-        list.setItemCount(entries.size());
+        list.setItemIds(entries.stream().map(FeedEntry::time).toList());
         list.setSelectionListener(selection -> status.setText(selection.isEmpty()
                 ? "No entry selected."
                 : "Selected " + entries.get(selection.get(0)).time() + "  "
                 + entries.get(selection.get(0)).level() + "  "
                 + entries.get(selection.get(0)).message()));
-        list.setRowRenderer((index, bounds, state, renderer) ->
-                drawFeedRow(fontFamily, list, entries.get(index), bounds, renderer));
+        list.setRowWidgets(() -> new FeedRow(fontFamily, list), (row, index) -> row.entry = entries.get(index));
         list.setGrow(1);
+        Button reverse = new Button("Reverse");
+        reverse.setOnAction(() -> {
+            Collections.reverse(entries);
+            list.setItemIds(entries.stream().map(FeedEntry::time).toList());
+        });
+        Button mark = new Button("Mark selected");
+        mark.setOnAction(() -> {
+            if (list.selectedIndices().isEmpty()) {
+                status.setText("Select an entry first.");
+                return;
+            }
+            int index = list.selectedIndices().getFirst();
+            FeedEntry old = entries.get(index);
+            String level = old.level().equals("WARN") ? "INFO" : "WARN";
+            entries.set(index, new FeedEntry(old.time(), level, old.message()));
+            list.refreshRows(index, index + 1);
+            status.setText(old.time() + "  " + level + "  Row Y: " + Math.round(list.rowBounds(index).y()));
+        });
+        Flow actions = new Flow();
+        actions.setGap(6);
+        actions.add(reverse).add(mark);
 
         VBox pane = new VBox();
         pane.setPadding(8);
         pane.setGap(6);
         pane.add(caption(fontFamily, "Activity feed - fixed 32 px rows, single selection"))
-                .add(label(fontFamily, "Wheel, arrow keys, Home/End and click select. "
-                        + "Only visible rows are rendered."))
+                .add(label(fontFamily, "Rows are recycled. Reverse keeps selection by ID."))
+                .add(actions)
                 .add(list)
                 .add(status);
         return pane;
+    }
+
+    private static final class FeedRow extends Widget {
+        private final FontFamily family;
+        private final VirtualList list;
+        private FeedEntry entry;
+
+        FeedRow(FontFamily family, VirtualList list) {
+            this.family = family;
+            this.list = list;
+        }
+
+        /**
+         * Leaves selection and scrolling to the list.
+         *
+         * @param x local horizontal position
+         * @param y local vertical position
+         * @return null to pass through the row
+         */
+        @Override
+        public Widget hitTest(float x, float y) {
+            return null;
+        }
+
+        /**
+         * Draws the entry currently assigned to this recycled row.
+         *
+         * @param renderer current renderer
+         * @param frame frame timing
+         */
+        @Override
+        protected void onDraw(RenderManager renderer, FrameInfo frame) {
+            drawFeedRow(family, list, entry, localBounds(), renderer);
+        }
     }
 
     private static void drawFeedRow(FontFamily fontFamily, VirtualList list, FeedEntry entry,

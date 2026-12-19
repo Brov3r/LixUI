@@ -1,6 +1,8 @@
 package com.lixui.demo;
 
 import com.lixui.geometry.Rect;
+import com.lixui.render.ImageAtlas;
+import com.lixui.render.ImageData;
 import com.lixui.geometry.Size;
 import com.lixui.graphics.Color;
 import com.lixui.input.InputState;
@@ -66,11 +68,14 @@ import com.lixui.widget.control.SplitButton;
 import com.lixui.widget.control.TimePicker;
 import com.lixui.widget.control.UnitInput;
 import com.lixui.widget.container.Accordion;
+import com.lixui.widget.container.DockLayout;
+import com.lixui.widget.container.DockSpace;
 import com.lixui.widget.container.GroupBox;
 import com.lixui.widget.container.ReorderableList;
 import com.lixui.widget.container.SplitPanel;
 import com.lixui.widget.container.Table;
 import com.lixui.widget.container.TabPanel;
+import com.lixui.widget.container.TreeView;
 import com.lixui.widget.control.ToggleGroup;
 import com.lixui.widget.Widget;
 import com.lixui.widget.WidgetManager;
@@ -90,6 +95,7 @@ import com.lixui.widget.overlay.ToastManager;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -136,7 +142,12 @@ final class DemoWidgetScene implements AutoCloseable {
     private final Button themeButton;
     private final Dropdown themeSelect;
     private final Window window;
+    private Window.Placement savedWindow;
+    private DockLayout savedDock;
     private final TabPanel outerTabs;
+    private final TabPanel basics;
+    private final TabPanel.Tab rotationTab;
+    private final TabPanel.Tab renderingTab;
     private final TabPanel innerTabs;
     private final List<TabPanel> groupTabs = new ArrayList<>();
     private final Label titleLabel;
@@ -150,6 +161,8 @@ final class DemoWidgetScene implements AutoCloseable {
     private final BenchmarkDemoPage benchmarkPage;
     private Button randomizeProgressButton;
     private final List<IconSlot> iconSlots = new ArrayList<>();
+    private ImageAtlas demoIcons;
+    private float iconDensity;
     private final List<GroupBox> groupBoxes = new ArrayList<>();
     private Texture lightThemeIcon;
     private Texture darkThemeIcon;
@@ -167,6 +180,11 @@ final class DemoWidgetScene implements AutoCloseable {
     }
 
     void enableStress(InputState input, int widgets) {
+        if (input != null) {
+            // Preserve the scripted page sequence used for before/after renderer measurements.
+            basics.removeTab(rotationTab);
+            basics.removeTab(renderingTab);
+        }
         stress = new StressContent(input, outerTabs, toasts, widgets);
         background.add(stress);
     }
@@ -218,11 +236,17 @@ final class DemoWidgetScene implements AutoCloseable {
                 .add(decoratedLabel).add(justifiedLabel).add(richLabel);
         innerTabs = createInnerTabs();
 
-        TabPanel basics = createGroupTabs();
+        basics = createGroupTabs();
         basics.addTab("Components", new DemoScrollPage(createComponentsPage()));
         basics.addTab("Elements", new DemoScrollPage(createElementsPage()));
         basics.addTab("Interactive", createInteractivePage());
         basics.addTab("Labels", new DemoScrollPage(labelsPage));
+        RotationDemo rotation = new RotationDemo();
+        bindIcon("ui.svg", 48, rotation::setIcon);
+        rotationTab = basics.addTab("Rotation", rotation.page());
+        RenderingDemo rendering = new RenderingDemo();
+        bindIcon("puzzle-03.svg", 32, rendering::setIcon);
+        renderingTab = basics.addTab("Rendering", rendering.page(manager, this::showRotation));
 
         TabPanel inputs = createGroupTabs();
         inputs.addTab("Input", createInputPage());
@@ -271,6 +295,7 @@ final class DemoWidgetScene implements AutoCloseable {
         structure.addTab("Split", createSplitPage());
         structure.addTab("Tabs", innerTabs);
         structure.addTab("Accordion", new DemoScrollPage(createAccordionPage()));
+        structure.addTab("DockSpace", createDockPage());
 
         outerTabs = new TabPanel();
         outerTabs.setLayoutHiddenPages(false);
@@ -294,6 +319,7 @@ final class DemoWidgetScene implements AutoCloseable {
         bindIcon("ui.svg", outerTabs.iconSize(),
                 outerTabs.addTab("Structure", structure)::setIcon);
         window = new Window();
+        window.setSnapDistance(10);
         window.setTitle("LixUI - Demo Window");
         bindIcon("ui.svg", THEME_ICON_SIZE, window::setHeaderIcon);
         window.setHeaderIconSize(THEME_ICON_SIZE);
@@ -328,9 +354,7 @@ final class DemoWidgetScene implements AutoCloseable {
         }
         this.viewport = viewport;
         manager.resize(viewport);
-        for (IconSlot slot : iconSlots) {
-            slot.resize(manager.context().density());
-        }
+        resizeIcons(manager.context().density());
         updateThemeButtonIcon();
         background.setBounds(new Rect(0, 0, viewport.logicalWidth(), viewport.logicalHeight()));
         if (stress != null) {
@@ -343,6 +367,14 @@ final class DemoWidgetScene implements AutoCloseable {
         float windowX = Math.max(0, (viewport.logicalWidth() - WINDOW_WIDTH) / 2);
         float windowY = Math.max(0, (viewport.logicalHeight() - WINDOW_HEIGHT) / 2);
         window.setBounds(new Rect(windowX, windowY, WINDOW_WIDTH, WINDOW_HEIGHT));
+    }
+
+    void showRotation() {
+        basics.select(rotationTab);
+    }
+
+    void showRendering() {
+        basics.select(renderingTab);
     }
 
     private TabPanel createGroupTabs() {
@@ -1036,6 +1068,56 @@ final class DemoWidgetScene implements AutoCloseable {
         return new DemoScrollPage(page);
     }
 
+    private static Button action(String title, Runnable run) {
+        Button button = new Button(title);
+        button.setOnAction(run);
+        return button;
+    }
+
+    private Widget createDockPage() {
+        DockSpace dock = new DockSpace();
+        TreeView project = new TreeView();
+        project.setMultipleSelection(true);
+        project.setRenameEnabled(true);
+        TreeView.Node source = project.addRoot("Project", true);
+        source.addChild("Editor.java");
+        source.addChild("Notes.txt");
+        source.addChild("Resources").setChildLoader(node -> node.addChild("theme.json"));
+        InputCode editor = new InputCode("class Editor {\n    String title = \"Workspace\";\n}");
+        editor.setCompletions(List.of("Editor", "String", "title"));
+        InputArea notes = new InputArea("Edit these notes, then move the tab to another pane.");
+        SplitDemoPane help = new SplitDemoPane("Drag a tab to an edge to split a pane, or to the center "
+                + "to join tabs. Shift-drag to float a panel. Press Escape to cancel.");
+        dock.addPanel("editor", "Editor.java", editor);
+        dock.addPanel("notes", "Notes", notes);
+        dock.addPanel("project", "Project", project);
+        dock.addPanel("help", "Help", help);
+        dock.dock(project, editor, DockSpace.Side.LEFT);
+        dock.setDividerPosition(project, 0.28f);
+        dock.dock(help, editor, DockSpace.Side.BOTTOM);
+        dock.setDividerPosition(help, 0.68f);
+        DockLayout initial = dock.saveLayout();
+        Button restore = action("Restore", () -> {
+            dock.restoreLayout(savedDock);
+            window.restorePlacement(savedWindow);
+        });
+        restore.setEnabled(false);
+        Flow tools = new Flow();
+        tools.setGap(6);
+        tools.add(action("Float notes", () -> dock.floatPanel(notes, new Rect(24, 22, 280, 180))))
+                .add(action("Save layout", () -> {
+                    savedDock = dock.saveLayout();
+                    savedWindow = window.savePlacement();
+                    restore.setEnabled(true);
+                    toasts.show("Window and workspace saved for this session.");
+                })).add(restore).add(action("Reset panels", () -> dock.restoreLayout(initial)));
+        dock.setGrow(1);
+        VBox page = new VBox();
+        page.setGap(6);
+        page.add(tools).add(dock);
+        return page;
+    }
+
     private SplitPanel createSplitPage() {
         SplitPanel outer = new SplitPanel();
         outer.setDividerThickness(8);
@@ -1478,8 +1560,7 @@ final class DemoWidgetScene implements AutoCloseable {
     }
 
     private Widget createCodePage() {
-        Label status = new Label("Tab indents, Shift+Tab outdents, Ctrl+/ comments, "
-                + "Enter auto-indents, Ctrl+Tab moves focus.");
+        Label status = new Label("The underline marks a sample diagnostic. Ctrl+Z undoes Replace all.");
         status.setFontFamily(fontFamily);
         status.setAutoSize(false);
         status.setWrap(true);
@@ -1493,6 +1574,9 @@ final class DemoWidgetScene implements AutoCloseable {
                 + "    }\n"
                 + "}\n");
         code.setPlaceholder("// Write Java code...");
+        code.setCompletions(List.of("ANSWER", "Example", "System", "String", "println", "public", "private"));
+        int marker = code.rawText().indexOf("42");
+        code.setDiagnostics(List.of(new InputCode.Diagnostic(marker, marker + 2, "Example constant", ORANGE)));
         code.setLineColumnPlacement(InputCode.LineColumnPlacement.BOTTOM);
         code.setGrow(1);
         code.setOnChange(value -> {
@@ -1503,10 +1587,29 @@ final class DemoWidgetScene implements AutoCloseable {
         });
         code.setOnSubmit(() -> status.setText("Submitted with Ctrl+Enter."));
 
+        Input query = new Input("ANSWER");
+        query.setPlaceholder("Find");
+        Input replacement = new Input("RESULT");
+        replacement.setPlaceholder("Replace with");
+        Flow search = new Flow();
+        search.setGap(6);
+        search.add(query).add(replacement).add(action("Find", () -> {
+            manager.focus(code);
+            status.setText(code.findNext(query.rawText()) ? "Match selected. F3 finds the next." : "No match.");
+        })).add(action("Replace all", () -> {
+            int count = code.replaceAll(query.rawText(), replacement.rawText());
+            manager.focus(code);
+            status.setText("Replaced " + count + " matches. Ctrl+Z to undo.");
+        }));
+        Flow folding = new Flow();
+        folding.setGap(8);
+        folding.add(action("Fold class", () -> code.toggleFold(code.rawText().indexOf('{'))))
+                .add(action("Expand all", code::unfoldAll))
+                .add(new Label("Type Sys then Ctrl+Space. Ctrl+Shift+[ folds at the caret."));
         VBox page = new VBox();
         page.setPadding(CONTENT_PADDING);
         page.setGap(8);
-        page.add(sliderCaption("Code editor"))
+        page.add(search).add(folding)
                 .add(code)
                 .add(status);
         return page;
@@ -2007,7 +2110,7 @@ final class DemoWidgetScene implements AutoCloseable {
         return binding == null ? "cleared" : binding.text();
     }
 
-    private SplitPanel createTablePage() {
+    private Widget createTablePage() {
         SplitPanel stacked = new SplitPanel(SplitPanel.Orientation.VERTICAL);
         stacked.setDividerThickness(8);
         stacked.setDividerPosition(0.5f);
@@ -2021,7 +2124,12 @@ final class DemoWidgetScene implements AutoCloseable {
         tables.setMinimumPaneSize(140);
         tables.setFirst(stacked);
         tables.setSecond(createMarketTable());
-        return tables;
+        tables.setGrow(1);
+        VBox page = new VBox();
+        page.setGap(6);
+        page.add(new Label("Inventory (bottom left): double-click to edit, drag headers to reorder, "
+                + "Ctrl+C to copy selected rows. The first column stays fixed.")).add(tables);
+        return page;
     }
 
     private Table createPartyTable() {
@@ -2054,9 +2162,12 @@ final class DemoWidgetScene implements AutoCloseable {
         table.setSelectionMode(Table.SelectionMode.MULTIPLE);
         table.setDragSelectionEnabled(false);
         Table.Column item = table.addColumn("Item", 110);
+        table.setFrozenColumns(1);
+        table.setColumnsMovable(true);
+        table.setEditable(true);
         bindIcon("chest.svg", table.iconSize(), item::setIcon);
-        table.addColumn("Type", 90);
-        table.addColumn("Value", 60);
+        table.addColumn("Type", 130);
+        table.addColumn("Value", 100);
 
         addInventoryRow(table, "Iron Sword", "Weapon", 120, "sword.svg");
         addInventoryRow(table, "Oak Bow", "Weapon", 95, "bow.svg");
@@ -2152,29 +2263,34 @@ final class DemoWidgetScene implements AutoCloseable {
         iconSlots.add(new IconSlot(name, size, assign));
     }
 
-    private final class IconSlot {
-        private final String name;
-        private final float size;
-        private final Consumer<Texture> assign;
-        private Texture texture;
-
-        private IconSlot(String name, float size, Consumer<Texture> assign) {
-            this.name = name;
-            this.size = size;
-            this.assign = assign;
+    private record IconSlot(String name, float size, Consumer<Texture> assign) {
+        String key() {
+            return name + ":" + size;
         }
+    }
 
-        private void resize(float density) {
-            int pixels = Math.max(1, Math.round(size * density));
-            if (texture != null && texture.width() == pixels) {
-                return;
-            }
-            Texture previous = texture;
-            texture = manager.context().createBundledIcon(name, pixels);
-            assign.accept(texture);
-            if (previous != null) {
-                manager.context().destroyTexture(previous);
-            }
+    private void resizeIcons(float density) {
+        if (density == iconDensity || iconSlots.isEmpty()) {
+            return;
+        }
+        var images = new LinkedHashMap<String, ImageData>();
+        for (IconSlot slot : iconSlots) {
+            images.computeIfAbsent(slot.key(), key -> {
+                int size = Math.max(1, Math.round(density * slot.size()));
+                String path = "/assets/icons/" + slot.name().replace(".png", ".svg");
+                ImageData image = ImageData.fromResource(path, size, size, manager.context().iconSmoothing());
+                image.whiten();
+                return image;
+            });
+        }
+        ImageAtlas previous = demoIcons;
+        demoIcons = manager.context().createAtlas(images);
+        iconDensity = density;
+        for (IconSlot slot : iconSlots) {
+            slot.assign().accept(demoIcons.region(slot.key()));
+        }
+        if (previous != null) {
+            manager.context().destroyTexture(previous.texture());
         }
     }
 

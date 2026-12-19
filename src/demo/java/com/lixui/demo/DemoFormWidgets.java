@@ -1,13 +1,15 @@
 package com.lixui.demo;
 
+import com.lixui.graphics.Color;
 import com.lixui.text.FontStyle;
+import com.lixui.text.HorizontalAlignment;
 import com.lixui.widget.Widget;
 import com.lixui.widget.control.FilterBar;
 import com.lixui.widget.control.Label;
 import com.lixui.widget.control.PropertyGrid;
 import com.lixui.widget.control.QueryBuilder;
+import com.lixui.widget.control.Slider;
 import com.lixui.widget.control.TagInput;
-import com.lixui.widget.layout.HBox;
 import com.lixui.widget.layout.VBox;
 
 import java.util.List;
@@ -19,7 +21,6 @@ import java.util.function.Predicate;
  */
 final class DemoFormWidgets {
     private static final float GAP = 6;
-    private static final float COLUMN_GAP = 12;
 
     private DemoFormWidgets() {
     }
@@ -106,30 +107,37 @@ final class DemoFormWidgets {
                 List.of("Low", "Medium", "High"), 1);
         display.addNumber("hud", "HUD scale", "Display", 100, 50, 200, 5, 0);
         display.addBoolean("vsync", "VSync", "Display", true);
+        display.addEnum("align", "Alignment", "HUD", HorizontalAlignment.LEFT);
+        display.addVector("offset", "Offset", "HUD", 12, 8);
+        display.addColor("tint", "Tint", "HUD", Color.WHITE);
 
         PropertyGrid connection = new PropertyGrid();
         connection.addText("host", "Host", "Connection", "play.example.com");
         connection.addNumber("port", "Port", "Connection", 25565, 1, 65535, 1, 0);
         connection.addSelect("region", "Region", "Connection",
                 List.of("Europe", "America", "Asia"), 0);
+        Slider volume = new Slider();
+        connection.addCustom("volume", "Voice volume", "Audio", 0.6f, volume,
+                volume::setValue, volume::setOnChange);
+        connection.addObject("player", "Player", "Profile", nested -> {
+            var name = nested.addText("name", "Name", "Identity", "Aria");
+            return () -> new Player(name.value());
+        }, (nested, player) -> ((PropertyGrid.TextProperty) nested.properties().getFirst()).setText(player.name()));
 
         Consumer<PropertyGrid.Property<?>> listener =
                 property -> status.setText(property.label() + ": " + property.value());
         display.setOnValueChange(listener);
         connection.setOnValueChange(listener);
-        display.setGrow(1);
-        connection.setGrow(1);
-
-        HBox columns = new HBox();
-        columns.setGap(COLUMN_GAP);
-        columns.add(display).add(connection);
-
         VBox group = new VBox();
         group.setGap(GAP);
         group.add(caption("Property grid: typed editors, section search and reset"))
-                .add(columns)
+                .add(display)
+                .add(connection)
                 .add(status);
         return group;
+    }
+
+    private record Player(String name) {
     }
 
     private static String describe(FilterBar.State state) {

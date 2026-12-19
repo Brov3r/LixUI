@@ -60,6 +60,8 @@ final class TreeViewDemo {
         TreeView tree = new TreeView();
         tree.setGrow(1);
         tree.setIndent(18);
+        tree.setMultipleSelection(true);
+        tree.setRenameEnabled(true);
 
         TreeView.Node world = tree.addRoot("World", true);
         for (int index = 0; index < REGIONS.length; index++) {
@@ -78,14 +80,16 @@ final class TreeViewDemo {
         }
 
         TreeView.Node inventory = tree.addRoot("Inventory");
-        for (String section : List.of("Weapons", "Armor", "Consumables", "Quest items")) {
-            inventory.addChild(section);
-        }
+        inventory.setChildLoader(node -> {
+            for (String section : List.of("Weapons", "Armor", "Consumables", "Quest items")) {
+                node.addChild(section);
+            }
+        });
 
         Label status = label(fontFamily, "Select a node to inspect its path.");
         status.setFontStyle(FontStyle.ITALIC);
         tree.setSelectionListener(node -> status.setText(node == null
-                ? "No node selected." : "Selected: " + path(node)));
+                ? "No node selected." : tree.selectedNodes().size() + " selected: " + path(node)));
 
         CheckBox animate = new CheckBox("Animate branch height");
         animate.setChecked(true);
@@ -95,8 +99,8 @@ final class TreeViewDemo {
         pane.setPadding(8);
         pane.setGap(6);
         pane.add(caption(fontFamily, "World tree - interactive, animated branches"))
-                .add(label(fontFamily, "Click arrows to expand and labels to select. "
-                        + "Right/Left expand, collapse or move between parent and child."))
+                .add(label(fontFamily, "Ctrl/Shift selects multiple nodes. F2 renames. "
+                        + "Inventory loads its children on first expansion."))
                 .add(tree)
                 .add(animate)
                 .add(status);

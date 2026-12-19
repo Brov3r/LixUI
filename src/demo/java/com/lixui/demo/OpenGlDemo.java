@@ -47,6 +47,11 @@ public final class OpenGlDemo {
                     if (Arrays.asList(args).contains("--stress")) {
                         scene.enableInteractiveStress();
                     }
+                    if (Arrays.asList(args).contains("--rotation")) {
+                        scene.showRotation();
+                    } else if (!Arrays.asList(args).contains("--stress")) {
+                        scene.showRendering();
+                    }
                     window.show();
                     double previousTime = GLFW.glfwGetTime();
 
