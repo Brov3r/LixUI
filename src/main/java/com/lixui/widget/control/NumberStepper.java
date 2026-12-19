@@ -261,8 +261,9 @@ public class NumberStepper extends Input {
             repeatDirection = 0;
             return;
         }
-        repeatAccumulator += frame.deltaSeconds();
-        while (repeatAccumulator >= REPEAT_INTERVAL) {
+        // A paused window must not replay an unbounded backlog of button presses.
+        repeatAccumulator += Math.min(frame.deltaSeconds(), REPEAT_INTERVAL * 4);
+        while (repeatDirection != 0 && button.isPressed() && repeatAccumulator >= REPEAT_INTERVAL) {
             repeatAccumulator -= REPEAT_INTERVAL;
             adjust(repeatDirection, repeatMultiplier);
         }

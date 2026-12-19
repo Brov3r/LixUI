@@ -12,6 +12,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AnimatorTest {
     @Test
+    void replayingACancelledAnimationDefersItUntilTheNextFrame() {
+        Animator animator = new Animator();
+        Animation later = new Animation(0, 1, 1, Easing.LINEAR, value -> { });
+        animator.animate(0, 1, 0, Easing.LINEAR, value -> {
+            animator.cancel(later);
+            animator.play(later);
+        });
+        animator.play(later);
+        animator.update(0.25f);
+        assertEquals(0, later.progress());
+        animator.update(0.25f);
+        assertEquals(0.25f, later.progress());
+    }
+
+    @Test
+    void cancellationOnTheFinalTickSuppressesTheOldCompletion() {
+        Animator animator = new Animator();
+        boolean[] completed = {false};
+        animator.animate(0, 1, 1, Easing.LINEAR, value -> animator.clear())
+                .setOnComplete(() -> completed[0] = true);
+        animator.update(1);
+        assertFalse(completed[0]);
+        assertTrue(animator.isEmpty());
+    }
+
+    @Test
     void playsAndRemovesFinishedAnimations() {
         Animator animator = new Animator();
         List<Float> values = new ArrayList<>();

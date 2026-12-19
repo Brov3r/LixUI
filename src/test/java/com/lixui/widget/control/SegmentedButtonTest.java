@@ -136,6 +136,27 @@ class SegmentedButtonTest {
     }
 
     @Test
+    void zeroDeltaDoesNotFinishAnActiveFade() {
+        TestBackend backend = new TestBackend();
+        try (WidgetManager manager = manager(backend)) {
+            SegmentedButton button = new SegmentedButton();
+            button.setBounds(new Rect(0, 0, 180, 32));
+            button.setSelectionMode(SegmentedButton.SelectionMode.SINGLE);
+            button.addSegment("One");
+            button.addSegment("Two");
+            manager.add(button);
+            manager.update(0);
+            button.setSelectedIndex(1);
+            manager.update(0.016f);
+            manager.render();
+            List<?> before = List.copyOf(backend.lastDrawList().commands());
+            manager.update(0);
+            manager.render();
+            assertEquals(before, backend.lastDrawList().commands());
+        }
+    }
+
+    @Test
     void animatesTheSelectionAndKeepsTheAccentWhileHoveredOrPressed() {
         TestBackend backend = new TestBackend();
         try (WidgetManager manager = manager(backend)) {

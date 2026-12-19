@@ -6,6 +6,7 @@ import com.lixui.input.Key;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
 import com.lixui.input.event.KeyPressed;
+import com.lixui.input.event.PointerPressed;
 import com.lixui.render.Viewport;
 import com.lixui.text.Font;
 import com.lixui.text.FontData;
@@ -23,9 +24,25 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NumberStepperTest {
     private static final Viewport VIEWPORT = TestViewports.LOGICAL;
+
+    @Test
+    void limitsRepeatBacklogAfterAPause() {
+        try (WidgetManager manager = manager(new TestBackend())) {
+            NumberStepper stepper = new NumberStepper();
+            stepper.setRange(0, 1000);
+            stepper.setValue(0);
+            stepper.setSize(260, 40);
+            manager.add(stepper);
+            manager.layout();
+            manager.handle(new PointerPressed(246, 20, MouseButton.LEFT, Modifiers.NONE));
+            manager.update(30);
+            assertTrue(stepper.value() > 0 && stepper.value() <= 5);
+        }
+    }
 
     @Test
     void buttonsAdjustAndClampTheValue() {

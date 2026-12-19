@@ -33,7 +33,7 @@ public class Spinner extends Widget {
     private Color color;
     private Color trackColor;
     private boolean trackVisible = true;
-    private float rotation;
+    private double turns;
 
     /**
      * Creates a spinner with the default diameter, thickness and speed.
@@ -190,7 +190,7 @@ public class Spinner extends Widget {
      * @return the rotation in radians in the range {@code [0, 2π)}
      */
     public final float rotation() {
-        return rotation;
+        return Math.min((float) (turns * TAU), Math.nextDown(TAU));
     }
 
     /**
@@ -214,7 +214,8 @@ public class Spinner extends Widget {
         if (speed <= 0 || frame.deltaSeconds() <= 0) {
             return;
         }
-        rotation = (rotation + frame.deltaSeconds() * speed * TAU) % TAU;
+        double fraction = (double) frame.deltaSeconds() * speed % 1;
+        turns = (turns + fraction) % 1;
     }
 
     /**
@@ -242,7 +243,7 @@ public class Spinner extends Widget {
             }
         }
         Color arc = color != null ? color : theme.primary();
-        renderer.strokeArc(center, radius, radius, rotation,
+        renderer.strokeArc(center, radius, radius, rotation(),
                 (float) Math.toRadians(arcDegrees), thickness, Paint.solid(arc));
     }
 }

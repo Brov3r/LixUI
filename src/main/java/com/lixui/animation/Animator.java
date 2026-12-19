@@ -13,6 +13,7 @@ import java.util.function.Consumer;
  */
 public final class Animator {
     private final Set<Animation> animations = new LinkedHashSet<>();
+    private final Set<Animation> pending = new LinkedHashSet<>();
     private final List<Animation> frameAnimations = new ArrayList<>();
     private boolean updating;
 
@@ -49,8 +50,13 @@ public final class Animator {
      */
     public void play(Animation animation) {
         Objects.requireNonNull(animation, "animation");
-        if (!animation.isFinished()) {
+        if (animation.isFinished()) {
+            return;
+        }
+        if (!updating) {
             animations.add(animation);
+        } else if (!animations.contains(animation)) {
+            pending.add(animation);
         }
     }
 
@@ -69,6 +75,9 @@ public final class Animator {
         if (updating) {
             throw new IllegalStateException("Animator updates must not be recursive.");
         }
+        if (animations.isEmpty()) {
+            return;
+        }
         updating = true;
         try {
             for (Animation animation : animations) {
@@ -76,11 +85,15 @@ public final class Animator {
             }
             for (Animation animation : frameAnimations) {
                 if (animations.contains(animation)) {
-                    animation.update(deltaSeconds);
+                    animation.advance(deltaSeconds, this);
                 }
             }
         } finally {
             animations.removeIf(Animation::isFinished);
+            if (!pending.isEmpty()) {
+                animations.addAll(pending);
+                pending.clear();
+            }
             frameAnimations.clear();
             updating = false;
         }
@@ -94,6 +107,11 @@ public final class Animator {
      */
     public void cancel(Animation animation) {
         animations.remove(Objects.requireNonNull(animation, "animation"));
+        pending.remove(animation);
+    }
+
+    boolean isPlaying(Animation animation) {
+        return animations.contains(animation);
     }
 
     /**
@@ -101,6 +119,7 @@ public final class Animator {
      */
     public void clear() {
         animations.clear();
+        pending.clear();
     }
 
     /**
@@ -109,7 +128,7 @@ public final class Animator {
      * @return the running animation count
      */
     public int size() {
-        return animations.size();
+        return animations.size() + pending.size();
     }
 
     /**
@@ -118,6 +137,6 @@ public final class Animator {
      * @return true when the animator is empty
      */
     public boolean isEmpty() {
-        return animations.isEmpty();
+        return animations.isEmpty() && pending.isEmpty();
     }
 }

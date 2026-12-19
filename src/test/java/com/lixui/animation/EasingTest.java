@@ -59,6 +59,12 @@ class EasingTest {
     }
 
     @Test
+    void resolvesBezierProgressNearAFlatTangent() {
+        Easing curve = Easing.cubicBezier(0, 1f / 3, 0, 2f / 3);
+        assertEquals(0.01f, curve.apply(0.000001f), 0.000001f);
+    }
+
+    @Test
     void rejectsInvalidBezierControlPoints() {
         assertThrows(IllegalArgumentException.class, () -> Easing.cubicBezier(-0.1f, 0, 1, 1));
         assertThrows(IllegalArgumentException.class, () -> Easing.cubicBezier(0, 0, 1.1f, 1));

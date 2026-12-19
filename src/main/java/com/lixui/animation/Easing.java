@@ -180,52 +180,41 @@ public interface Easing {
         if (x <= 0 || x >= 1) {
             return x;
         }
-        float t = solveForX(x, x1, x2);
-        float inverse = 1 - t;
-        return 3 * inverse * inverse * t * y1 + 3 * inverse * t * t * y2 + t * t * t;
+        return (float) bezierCoordinate(solveForX(x, x1, x2), y1, y2);
     }
 
-    private static float solveForX(float x, float x1, float x2) {
-        float t = x;
-        for (int iteration = 0; iteration < 8; iteration++) {
-            float error = bezierCoordinate(t, x1, x2) - x;
-            if (Math.abs(error) < 0.0001f) {
+    private static double solveForX(double x, double x1, double x2) {
+        double low = 0;
+        double high = 1;
+        double t = x;
+        for (int iteration = 0; iteration < 32; iteration++) {
+            double error = bezierCoordinate(t, x1, x2) - x;
+            if (error == 0) {
                 return t;
             }
-            float derivative = bezierDerivative(t, x1, x2);
-            if (Math.abs(derivative) < 0.0001f) {
-                break;
-            }
-            t -= error / derivative;
-            if (t < 0 || t > 1) {
-                break;
-            }
-        }
-        float low = 0;
-        float high = 1;
-        t = x;
-        for (int iteration = 0; iteration < 16; iteration++) {
-            float value = bezierCoordinate(t, x1, x2);
-            if (Math.abs(value - x) < 0.0001f) {
-                break;
-            }
-            if (value < x) {
+            if (error < 0) {
                 low = t;
             } else {
                 high = t;
             }
-            t = (low + high) / 2;
+            // Near a flat tangent a small X residual can still produce a large timing error.
+            double derivative = bezierDerivative(t, x1, x2);
+            double next = derivative > 0 ? t - error / derivative : Double.NaN;
+            if (Math.abs(next - t) < 1e-9) {
+                return next;
+            }
+            t = next > low && next < high ? next : (low + high) / 2;
         }
         return t;
     }
 
-    private static float bezierCoordinate(float t, float first, float second) {
-        float inverse = 1 - t;
+    private static double bezierCoordinate(double t, double first, double second) {
+        double inverse = 1 - t;
         return 3 * inverse * inverse * t * first + 3 * inverse * t * t * second + t * t * t;
     }
 
-    private static float bezierDerivative(float t, float first, float second) {
-        float inverse = 1 - t;
+    private static double bezierDerivative(double t, double first, double second) {
+        double inverse = 1 - t;
         return 3 * inverse * inverse * first
                 + 6 * inverse * t * (second - first)
                 + 3 * t * t * (1 - second);

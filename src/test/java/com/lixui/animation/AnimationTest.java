@@ -12,6 +12,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AnimationTest {
     @Test
+    void guardsRecursiveTicksAndLeavesProgressIntactOnInvalidEasing() {
+        Animation[] active = new Animation[1];
+        active[0] = new Animation(0, 1, 1, Easing.LINEAR, value ->
+                assertThrows(IllegalStateException.class, () -> active[0].update(0.1f)));
+        active[0].update(0.25f);
+        assertEquals(0.25f, active[0].progress());
+        Animation invalid = new Animation(0, 1, 1, t -> Float.NaN, value -> { });
+        assertThrows(IllegalStateException.class, () -> invalid.update(0.5f));
+        assertEquals(0, invalid.progress());
+    }
+
+    @Test
+    void overshootPreservesFiniteValuesAndOrdinaryBackMotion() {
+        Animation large = new Animation(0, Float.MAX_VALUE, 1, Easing.BACK_OUT, value -> { });
+        Animation normal = new Animation(0, 1, 1, Easing.BACK_OUT, value -> { });
+        large.update(0.5f);
+        normal.update(0.5f);
+        assertEquals(Float.MAX_VALUE, large.value());
+        assertTrue(normal.value() > 1);
+    }
+
+    @Test
     void advancesValuesAndCompletesOnce() {
         List<Float> values = new ArrayList<>();
         boolean[] completed = {false};

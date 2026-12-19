@@ -20,6 +20,7 @@ public final class Animation {
     private float progress;
     private float value;
     private boolean finished;
+    private boolean updating;
 
     /**
      * Creates an animation.
@@ -148,32 +149,50 @@ public final class Animation {
 
     /**
      * Advances the animation.
-     * The update callback is not called while the delay is still active.
+     * The update callback is not called while the delay is still active. Overshoot is limited
+     * to the representable range of finite float values.
      *
      * @param deltaSeconds elapsed time in seconds
      * @throws IllegalArgumentException if the delta is negative or non-finite
+     * @throws IllegalStateException if called recursively or the easing curve returns a non-finite value
      */
     public void update(float deltaSeconds) {
         if (!Float.isFinite(deltaSeconds) || deltaSeconds < 0) {
             throw new IllegalArgumentException("Animation delta must be finite and non-negative.");
         }
+        advance(deltaSeconds, null);
+    }
+
+    void advance(float deltaSeconds, Animator owner) {
+        if (updating) {
+            throw new IllegalStateException("Animation updates must not be recursive.");
+        }
         if (finished) {
             return;
         }
-        elapsed += deltaSeconds;
-        if (elapsed < delay) {
+        double nextElapsed = elapsed + deltaSeconds;
+        if (nextElapsed < delay) {
+            elapsed = nextElapsed;
             return;
         }
-        progress = duration <= 0 ? 1 : (float) Math.min(1, (elapsed - delay) / duration);
-        value = progress >= 1 ? to
-                : (float) (from + ((double) to - from) * easing.apply(progress));
-        boolean complete = progress >= 1;
-        if (complete) {
-            finished = true;
-        }
-        onUpdate.accept(value);
-        if (complete && onComplete != null) {
-            onComplete.run();
+        updating = true;
+        try {
+            float next = duration <= 0 ? 1 : (float) Math.min(1, (nextElapsed - delay) / duration);
+            float eased = next >= 1 ? 1 : easing.apply(next);
+            if (!Float.isFinite(eased)) {
+                throw new IllegalStateException("Easing must return a finite value.");
+            }
+            elapsed = nextElapsed;
+            progress = next;
+            finished = next >= 1;
+            double interpolated = eased == 1 ? to : from + ((double) to - from) * eased;
+            value = finished ? to : (float) Math.clamp(interpolated, -Float.MAX_VALUE, Float.MAX_VALUE);
+            onUpdate.accept(value);
+            if (finished && onComplete != null && (owner == null || owner.isPlaying(this))) {
+                onComplete.run();
+            }
+        } finally {
+            updating = false;
         }
     }
 }

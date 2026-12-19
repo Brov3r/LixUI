@@ -30,6 +30,15 @@ class SpinnerTest {
     }
 
     @Test
+    void preservesPhaseAcrossExtremelyLongFrames() {
+        Spinner spinner = new Spinner();
+        spinner.setSpeed(1);
+        spinner.update(new FrameInfo(0.25f, 0.25, 1));
+        spinner.update(new FrameInfo(Float.MAX_VALUE, Float.MAX_VALUE, 2));
+        assertEquals(Math.PI / 2, spinner.rotation(), 0.001);
+    }
+
+    @Test
     void drawsTheTrackAndTheArc() {
         TestBackend backend = new TestBackend();
         try (WidgetManager manager = manager(backend)) {

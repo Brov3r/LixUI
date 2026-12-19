@@ -481,10 +481,10 @@ public class ProgressBar extends Widget {
             displayedValue = value;
             return;
         }
-        if (frame.deltaSeconds() <= 0) {
+        if (displayedValue == value || frame.deltaSeconds() <= 0) {
             return;
         }
-        float factor = 1 - (float) Math.exp(-animationRate * frame.deltaSeconds());
+        float factor = (float) -Math.expm1(-animationRate * frame.deltaSeconds());
         float next = displayedValue + (value - displayedValue) * factor;
         displayedValue = Math.abs(value - next) < ANIMATION_SNAP ? value : next;
     }

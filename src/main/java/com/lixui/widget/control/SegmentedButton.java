@@ -511,8 +511,10 @@ public class SegmentedButton extends Panel {
      */
     @Override
     protected void onUpdate(FrameInfo frame) {
-        float blend = initialFrame || frame.deltaSeconds() <= 0
-                ? 1 : 1 - (float) Math.exp(-SELECTION_ANIMATION_RATE * frame.deltaSeconds());
+        if (!initialFrame && frame.deltaSeconds() == 0) {
+            return;
+        }
+        float blend = initialFrame ? 1 : (float) -Math.expm1(-SELECTION_ANIMATION_RATE * frame.deltaSeconds());
         for (int index = 0; index < segments.size(); index++) {
             Segment segment = segments.get(index);
             float target = selectedIndices.contains(index) ? 1 : 0;

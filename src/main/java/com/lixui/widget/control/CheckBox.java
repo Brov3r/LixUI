@@ -379,13 +379,13 @@ public class CheckBox extends Panel {
     @Override
     protected void onUpdate(FrameInfo frame) {
         float target = checked ? 1 : 0;
-        if (animationRate == 0 || frame.deltaSeconds() <= 0) {
+        if (checkedAmount == target || animationRate == 0 || frame.deltaSeconds() <= 0) {
             if (animationRate == 0) {
                 checkedAmount = target;
             }
             return;
         }
-        float factor = 1 - (float) Math.exp(-animationRate * frame.deltaSeconds());
+        float factor = (float) -Math.expm1(-animationRate * frame.deltaSeconds());
         float next = checkedAmount + (target - checkedAmount) * factor;
         checkedAmount = Math.abs(target - next) < 0.001f ? target : next;
     }
