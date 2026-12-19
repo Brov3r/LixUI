@@ -173,6 +173,10 @@ public final class DrawList {
         commands.add(new MaskTextureBeginCommand(texture, bounds, uv, state.clip(), transform));
     }
 
+    boolean hasActiveMasks() {
+        return !masks.isEmpty();
+    }
+
     /**
      * Ends the most recently pushed stencil mask scope.
      *

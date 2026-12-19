@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 /**
  * Backend-specific drawing manager used by widgets and custom draw code.
@@ -43,6 +44,9 @@ public final class RenderManager {
     private final DrawList drawList = new DrawList(Rect.EMPTY);
     private final Deque<Transform> transforms = new ArrayDeque<>();
     private final Map<Font, Texture> fontAtlases = new IdentityHashMap<>();
+    private final MaskMesh<Rect> rectangularMask = new MaskMesh<>();
+    private final MaskMesh<Rect> roundedMask = new MaskMesh<>();
+    private final MaskMesh<Point> ellipticalMask = new MaskMesh<>();
     private Viewport viewport;
     private Rect logicalViewport = Rect.EMPTY;
     private Antialiasing antialiasing = Antialiasing.LOW;
@@ -106,13 +110,16 @@ public final class RenderManager {
     /**
      * Submits the current command list to the backend and finishes the frame.
      *
-     * @throws IllegalStateException if {@link #begin()} has not been called
+     * @throws IllegalStateException if no frame is active or a mask scope is still open
      */
     public void end() {
         if (!drawing) {
             throw new IllegalStateException("begin must be called before end.");
         }
         drawing = false;
+        if (drawList.hasActiveMasks()) {
+            throw new IllegalStateException("Every mask must be popped before ending the frame.");
+        }
         backend.draw(drawList);
     }
 
@@ -1282,7 +1289,8 @@ public final class RenderManager {
     public void pushMaskRect(Rect bounds) {
         Objects.requireNonNull(bounds, "bounds");
         DrawList target = list();
-        target.pushMask(transformVertices(tessellator.fillRect(bounds, MASK_PAINT)));
+        target.pushMask(rectangularMask.vertices(bounds, 0, 0, tessellator,
+                () -> tessellator.fillRect(bounds, MASK_PAINT)));
     }
 
     /**
@@ -1298,7 +1306,9 @@ public final class RenderManager {
         Objects.requireNonNull(bounds, "bounds");
         ShapeTessellator.validateRadius(radius);
         DrawList target = list();
-        target.pushMask(transformVertices(tessellator.fillRoundedRect(bounds, radius, MASK_PAINT)));
+        ShapeTessellator curves = maskTessellator();
+        target.pushMask(roundedMask.vertices(bounds, radius, radius, curves,
+                () -> curves.fillRoundedRect(bounds, radius, MASK_PAINT)));
     }
 
     /**
@@ -1315,8 +1325,46 @@ public final class RenderManager {
         Objects.requireNonNull(center, "center");
         ShapeTessellator.validateEllipse(center, radiusX, radiusY);
         DrawList target = list();
-        target.pushMask(transformVertices(
-                tessellator.fillEllipse(center, radiusX, radiusY, MASK_PAINT)));
+        ShapeTessellator curves = maskTessellator();
+        target.pushMask(ellipticalMask.vertices(center, radiusX, radiusY, curves,
+                () -> curves.fillEllipse(center, radiusX, radiusY, MASK_PAINT)));
+    }
+
+    // Keep only the most recent mesh of each primitive, independent of stencil depth and clip.
+    private final class MaskMesh<T> {
+        private T geometry;
+        private float radiusX;
+        private float radiusY;
+        private float quality;
+        private List<MeshVertex> local;
+        private Transform transform;
+        private List<MeshVertex> positioned;
+
+        List<MeshVertex> vertices(T shape, float x, float y, ShapeTessellator curves,
+                                  Supplier<List<MeshVertex>> build) {
+            if (!shape.equals(geometry) || x != radiusX || y != radiusY || quality != curves.quality()) {
+                local = build.get();
+                geometry = shape;
+                radiusX = x;
+                radiusY = y;
+                quality = curves.quality();
+                transform = null;
+            }
+            if (!currentTransform().equals(transform)) {
+                positioned = List.copyOf(transformVertices(local));
+                transform = currentTransform();
+            }
+            return positioned;
+        }
+    }
+
+    private ShapeTessellator maskTessellator() {
+        Transform transform = currentTransform();
+        double sx = viewport.scaleX();
+        double sy = viewport.scaleY();
+        double x = Math.hypot(transform.m00() * sx, transform.m10() * sy);
+        double y = Math.hypot(transform.m01() * sx, transform.m11() * sy);
+        return tessellator.magnified(Math.max(x, y));
     }
 
     /**
@@ -1344,7 +1392,7 @@ public final class RenderManager {
      * @throws IllegalStateException if no frame is in progress
      */
     public void pushMaskTexture(Texture texture, Rect bounds) {
-        pushMaskTexture(texture, bounds, new Rect(0, 0, 1, 1));
+        pushMaskTexture(texture, bounds, FULL_UV);
     }
 
     /**
@@ -1506,7 +1554,7 @@ public final class RenderManager {
         }
         List<MeshVertex> transformed = new ArrayList<>(vertices.size());
         for (MeshVertex vertex : vertices) {
-            Point point = transform.apply(new Point(vertex.x(), vertex.y()));
+            Point point = transform.apply(vertex.x(), vertex.y());
             transformed.add(new MeshVertex(point.x(), point.y(), vertex.color()));
         }
         return transformed;

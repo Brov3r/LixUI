@@ -41,6 +41,14 @@ final class ShapeTessellator {
         this.quality = quality;
     }
 
+    float quality() {
+        return quality;
+    }
+
+    ShapeTessellator magnified(double scale) {
+        return scale <= 1 ? this : new ShapeTessellator((float) Math.min(Float.MAX_VALUE, scale * quality));
+    }
+
     List<MeshVertex> fillRect(Rect bounds, Paint paint) {
         if (bounds.isEmpty()) {
             return List.of();
@@ -125,7 +133,7 @@ final class ShapeTessellator {
             return List.of();
         }
         double area = signedArea(polygon);
-        if (Math.abs(area) < areaTolerance(polygon)) {
+        if (Math.abs(area) <= areaTolerance(polygon)) {
             return List.of();
         }
         if (area < 0) {
@@ -493,7 +501,8 @@ final class ShapeTessellator {
     }
 
     private static void addTriangle(List<MeshVertex> vertices, Point a, Point b, Point c, Paint paint) {
-        if (Math.abs(cross(a, b, c)) < EPSILON) {
+        // A tiny local triangle can cover many pixels after the current transform.
+        if (cross(a, b, c) == 0) {
             return;
         }
         vertices.add(vertex(a, paint));
@@ -513,8 +522,7 @@ final class ShapeTessellator {
 
         List<MeshVertex> vertices = new ArrayList<>();
         double tolerance = areaTolerance(points);
-        int guard = points.size() * points.size();
-        while (indices.size() > 3 && guard-- > 0) {
+        while (indices.size() > 3) {
             boolean earFound = false;
             for (int index = 0; index < indices.size(); index++) {
                 int previous = indices.get((index - 1 + indices.size()) % indices.size());
@@ -531,9 +539,6 @@ final class ShapeTessellator {
             if (!earFound) {
                 throw new IllegalArgumentException("Polygon cannot be triangulated.");
             }
-        }
-        if (indices.size() != 3) {
-            throw new IllegalArgumentException("Polygon cannot be triangulated.");
         }
         addTriangle(vertices, points.get(indices.get(0)), points.get(indices.get(1)),
                 points.get(indices.get(2)), paint);
@@ -557,7 +562,7 @@ final class ShapeTessellator {
             maxY = Math.max(maxY, point.y());
         }
         double extent = Math.max(maxX - (double) minX, maxY - (double) minY);
-        return Math.max(1e-12, RELATIVE_TOLERANCE * extent * extent);
+        return RELATIVE_TOLERANCE * extent * extent;
     }
 
     private static boolean isEar(List<Point> points, List<Integer> indices,
@@ -587,8 +592,8 @@ final class ShapeTessellator {
     }
 
     private static double cross(Point a, Point b, Point c) {
-        return (double) (b.x() - a.x()) * (c.y() - a.y())
-                - (double) (b.y() - a.y()) * (c.x() - a.x());
+        return ((double) b.x() - a.x()) * ((double) c.y() - a.y())
+                - ((double) b.y() - a.y()) * ((double) c.x() - a.x());
     }
 
     private static List<Point> normalizePolygon(List<Point> input) {
@@ -723,7 +728,7 @@ final class ShapeTessellator {
      * into two or three visible facets.
      */
     private int cornerSegments(float radius) {
-        float ratio = Math.min(CORNER_TOLERANCE / (Math.max(radius, EPSILON) * quality), 0.9f);
+        float ratio = Math.min(CORNER_TOLERANCE / (radius * quality), 0.9f);
         double step = 2 * Math.acos(1 - ratio);
         int segments = (int) Math.ceil(Math.PI / 2 / step);
         return Math.clamp(segments, 3, 48);

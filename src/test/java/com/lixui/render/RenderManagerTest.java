@@ -509,6 +509,23 @@ class RenderManagerTest {
     }
 
     @Test
+    void rejectsUnclosedMasksAndStartsTheNextFrameWithAnEmptyStack() {
+        TestBackend backend = new TestBackend();
+        RenderManager manager = new RenderManager(backend);
+        manager.resize(VIEWPORT);
+        manager.begin();
+        manager.pushMaskRect(LOGICAL);
+        manager.pushMaskEllipse(new Point(50, 50), 25, 30);
+        manager.popMask();
+        assertThrows(IllegalStateException.class, manager::end);
+        manager.begin();
+        assertThrows(IllegalStateException.class, manager::popMask);
+        manager.rect(LOGICAL, Color.WHITE);
+        manager.end();
+        assertEquals(1, backend.lastDrawList().commands().size());
+    }
+
+    @Test
     void rejectsMaskMisuse() {
         TestBackend backend = new TestBackend();
         RenderManager manager = new RenderManager(backend);
