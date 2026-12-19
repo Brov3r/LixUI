@@ -11,6 +11,7 @@ import com.lixui.platform.Cursor;
 import com.lixui.platform.CustomCursor;
 import com.lixui.platform.UiPlatform;
 import com.lixui.render.ImageData;
+import com.lixui.render.ImageAtlas;
 import com.lixui.render.RenderManager;
 import com.lixui.render.Texture;
 import com.lixui.render.TextureOptions;
@@ -37,8 +38,12 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Shared services and state available to attached widgets.
@@ -59,6 +64,7 @@ public final class UiContext implements AutoCloseable {
     private final Set<Font> fonts = identitySet();
     private final Map<IconKey, SharedIcon> icons = new HashMap<>();
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
+    private final Set<CompletableFuture<?>> pendingLoads = identitySet();
     private DragSession dragSession;
     private DragGhost dragGhost;
     private Rect viewport = Rect.EMPTY;
@@ -166,6 +172,15 @@ public final class UiContext implements AutoCloseable {
     }
 
     /**
+     * Exposes top-level siblings in drawing order.
+     *
+     * @return read-only widget view, empty without a manager
+     */
+    public List<Widget> topLevels() {
+        return manager == null ? List.of() : manager.widgets();
+    }
+
+    /**
      * Returns the animator updated with every widget-manager frame.
      *
      * @return the shared animator
@@ -269,6 +284,77 @@ public final class UiContext implements AutoCloseable {
         platform.setCursor(cursor);
         this.cursor = cursor;
         customCursor = null;
+    }
+
+    /**
+     * Decodes an image on the supplied executor and uploads it during a UI update.
+     * Cancellation before upload skips creation. Closing the context cancels pending results.
+     *
+     * @param executor application-owned worker executor
+     * @param decode image loader, for example a call to ImageData.fromResource
+     * @return future of a texture owned by this context
+     * @throws IllegalStateException if the context is closed
+     */
+    public CompletableFuture<Texture> loadTextureAsync(Executor executor, Supplier<ImageData> decode) {
+        return loadAsync(executor, decode, this::createTexture, this::destroyTexture);
+    }
+
+    /**
+     * Loads and rasterizes a new font on the supplied executor, then uploads it during a UI update.
+     * The loader may preload Unicode pages. Closing the context cancels pending results.
+     *
+     * @param executor application-owned worker executor
+     * @param bake CPU loader returning a fresh font
+     * @return future of a font owned by this context
+     * @throws IllegalStateException if the context is closed
+     */
+    public CompletableFuture<Font> loadFontAsync(Executor executor, Supplier<Font> bake) {
+        return loadAsync(executor, bake, font -> registerFont(renderer.uploadFont(font)), this::destroyFont);
+    }
+
+    private <D, T> CompletableFuture<T> loadAsync(Executor executor, Supplier<D> decode,
+                                                 Function<D, T> upload, Consumer<T> dispose) {
+        Objects.requireNonNull(executor);
+        Objects.requireNonNull(decode);
+        CompletableFuture<T> result = new CompletableFuture<>();
+        synchronized (tasks) {
+            ensureOpen();
+            pendingLoads.add(result);
+        }
+        result.whenComplete((value, error) -> {
+            synchronized (tasks) {
+                pendingLoads.remove(result);
+            }
+        });
+        try {
+            CompletableFuture.supplyAsync(decode, executor).whenComplete((data, error) -> {
+                synchronized (tasks) {
+                    if (closed || result.isDone()) {
+                        return;
+                    }
+                    tasks.add(() -> {
+                        if (result.isDone()) {
+                            return;
+                        }
+                        if (error != null) {
+                            result.completeExceptionally(error);
+                            return;
+                        }
+                        try {
+                            T resource = upload.apply(data);
+                            if (!result.complete(resource)) {
+                                dispose.accept(resource);
+                            }
+                        } catch (RuntimeException | Error failure) {
+                            result.completeExceptionally(failure);
+                        }
+                    });
+                }
+            });
+        } catch (RuntimeException rejected) {
+            result.completeExceptionally(rejected);
+        }
+        return result;
     }
 
     /**
@@ -562,7 +648,7 @@ public final class UiContext implements AutoCloseable {
     }
 
     /**
-     * Rasterizes and uploads a font with the default character set and tracks its atlas.
+     * Uploads a managed font with lazy Unicode pages beyond the default character set.
      *
      * @param data font data
      * @param pixelSize requested line size in logical UI units
@@ -574,6 +660,21 @@ public final class UiContext implements AutoCloseable {
     public Font createFont(FontData data, float pixelSize) {
         ensureOpen();
         return registerFont(renderer.createFont(data, pixelSize));
+    }
+
+    /**
+     * Creates a managed font restricted to the original default character set.
+     *
+     * @param data source font face
+     * @param pixelSize positive logical height
+     * @param style requested synthetic style
+     * @return font with one fixed atlas page
+     * @throws IllegalStateException if the context is closed
+     * @throws IllegalArgumentException if the size or face is invalid
+     */
+    public Font createFixedFont(FontData data, float pixelSize, FontStyle style) {
+        ensureOpen();
+        return registerFont(renderer.createFont(data, pixelSize, Font.defaultCodepoints(), style));
     }
 
     /**
@@ -590,6 +691,50 @@ public final class UiContext implements AutoCloseable {
     public Font createDynamicFont(FontData primary, float pixelSize, List<FontData> fallbacks) {
         ensureOpen();
         return registerFont(renderer.createDynamicFont(primary, pixelSize, fallbacks));
+    }
+
+    /**
+     * Creates a managed dynamic font with a fixed budget for extra Unicode pages.
+     *
+     * @param primary preferred face
+     * @param pixelSize logical font height
+     * @param fallbacks additional faces in lookup order
+     * @param pageBudget maximum extra page bytes beyond the base page
+     * @return font released by this context
+     * @throws IllegalArgumentException if a font argument or the budget is invalid
+     */
+    public Font createDynamicFont(FontData primary, float pixelSize, List<FontData> fallbacks, long pageBudget) {
+        ensureOpen();
+        return registerFont(renderer.createDynamicFont(primary, pixelSize, fallbacks, pageBudget));
+    }
+
+    /**
+     * Creates a managed dynamic font with full HarfBuzz shaping, including Latin ligatures.
+     *
+     * @param primary preferred face and source of the line metrics
+     * @param pixelSize positive logical height
+     * @param fallbacks ordered alternative faces
+     * @param pageBudget maximum bytes for additional pages
+     * @return font released with this context
+     * @throws IllegalStateException if the context is closed or HarfBuzz is unavailable
+     * @throws IllegalArgumentException if the size, face or budget is invalid
+     */
+    public Font createShapedFont(FontData primary, float pixelSize, List<FontData> fallbacks, long pageBudget) {
+        ensureOpen();
+        return registerFont(renderer.uploadFont(Font.loadShaped(primary, pixelSize, fallbacks, pageBudget)));
+    }
+
+    /**
+     * Resolves a shared weight and slant variant owned by the inherited font.
+     *
+     * @param base managed inherited font
+     * @param style requested style, regular preserves the inherited font
+     * @return shared face released with the original
+     * @throws IllegalArgumentException if the font belongs to another renderer
+     */
+    public Font styledFont(Font base, FontStyle style) {
+        ensureOpen();
+        return renderer.styledFont(base, style);
     }
 
     /**
@@ -655,6 +800,21 @@ public final class UiContext implements AutoCloseable {
     }
 
     /**
+     * Packs images and icons into one shared managed texture.
+     *
+     * @param images named image data at the desired resolution
+     * @return atlas released on close or by passing its backing texture to destroyTexture
+     * @throws IllegalArgumentException if the images do not fit a single page
+     * @throws IllegalStateException if the context has closed
+     */
+    public ImageAtlas createAtlas(Map<String, ImageData> images) {
+        ensureOpen();
+        ImageAtlas atlas = new ImageAtlas(renderer, images);
+        textures.add(atlas.texture());
+        return atlas;
+    }
+
+    /**
      * Creates and tracks a backend texture with explicit sampling options.
      *
      * @param image RGBA8 image data with a top-left origin
@@ -688,13 +848,8 @@ public final class UiContext implements AutoCloseable {
         Objects.requireNonNull(name, "name");
         String svg = name.endsWith(".png") ? name.substring(0, name.length() - 4) + ".svg" : name;
         ImageData image = ImageData.fromResource("/assets/icons/" + svg, size, size, iconSmoothing);
-        byte[] pixels = image.pixels();
         // With straight alpha, linear sampling must interpolate coverage without fading the tint.
-        for (int i = 0; i < pixels.length; i += 4) {
-            pixels[i] = (byte) 255;
-            pixels[i + 1] = (byte) 255;
-            pixels[i + 2] = (byte) 255;
-        }
+        image.whiten();
         try {
             return createTexture(image, iconSmoothing ? TextureOptions.DEFAULT : TextureOptions.PIXEL_ART);
         } catch (UnsupportedOperationException unsupportedSampling) {
@@ -825,10 +980,13 @@ public final class UiContext implements AutoCloseable {
         } catch (RuntimeException | Error exception) {
             failure = Widget.recordFailure(failure, exception);
         }
+        List<CompletableFuture<?>> pending;
         synchronized (tasks) {
             closed = true;
             tasks.clear();
+            pending = List.copyOf(pendingLoads);
         }
+        pending.forEach(future -> future.cancel(false));
         animator.clear();
         for (Font font : List.copyOf(fonts)) {
             try {

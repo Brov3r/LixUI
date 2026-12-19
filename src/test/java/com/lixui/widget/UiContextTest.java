@@ -6,6 +6,9 @@ import com.lixui.geometry.Rect;
 import com.lixui.platform.Cursor;
 import com.lixui.platform.UiPlatform;
 import com.lixui.render.ImageData;
+import com.lixui.render.command.ImageCommand;
+import com.lixui.render.ImageStyle;
+import com.lixui.graphics.Color;
 import com.lixui.render.RenderManager;
 import com.lixui.render.Texture;
 import com.lixui.render.Viewport;
@@ -17,6 +20,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
+import java.util.Map;
+import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -25,6 +30,68 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class UiContextTest {
+    @Test
+    void asynchronousResourcesUploadOnlyOnUpdateAndCancelOnClose() {
+        TestBackend backend = new TestBackend();
+        UiContext context = new UiContext(new RenderManager(backend), UiPlatform.NONE);
+        try (context) {
+            Thread ui = Thread.currentThread();
+            try (var workers = Executors.newSingleThreadExecutor()) {
+                var image = context.loadTextureAsync(workers, () -> {
+                    assertTrue(Thread.currentThread() != ui);
+                    return ImageData.fromResource("/assets/icons/copy.svg", 16, 16);
+                });
+                var font = context.loadFontAsync(workers,
+                        () -> Font.load(SystemFonts.findDefault().orElseThrow(), 14, new int[]{'A'}));
+                workers.close();
+                assertTrue(backend.created().isEmpty());
+                context.runTasks();
+                assertEquals(16, image.join().width());
+                assertEquals(14, font.join().pixelSize());
+                assertEquals(2, backend.created().size());
+            }
+            var cancelled = context.loadTextureAsync(Runnable::run, () -> IMAGE);
+            cancelled.cancel(false);
+            var failed = context.loadTextureAsync(Runnable::run, () -> {
+                throw new IllegalArgumentException("Invalid image");
+            });
+            context.runTasks();
+            assertTrue(failed.isCompletedExceptionally());
+            var pending = context.loadTextureAsync(Runnable::run, () -> IMAGE);
+            context.close();
+            assertTrue(pending.isCancelled());
+            assertEquals(2, backend.destroyed().size());
+        }
+    }
+
+    @Test
+    void atlasSharesOneUploadAndDuplicatesEachBorderTexel() {
+        TestBackend backend = new TestBackend();
+        RenderManager renderer = new RenderManager(backend);
+        renderer.resize(TestViewports.LOGICAL);
+        try (UiContext context = new UiContext(renderer, UiPlatform.NONE)) {
+            var atlas = context.createAtlas(Map.of("a", IMAGE, "b", new ImageData(1, 1, new byte[]{42, 0, 0, -1})));
+            renderer.begin();
+            renderer.image(atlas.region("a"), new Rect(0, 0, 10, 10));
+            renderer.icon(atlas.region("b"), new Rect(10, 0, 10, 10), ImageStyle.ICON, Color.WHITE);
+            renderer.end();
+            var commands = backend.lastDrawList().commands();
+            var first = (ImageCommand) commands.getFirst();
+            var second = (ImageCommand) commands.getLast();
+            assertSame(first.texture(), second.texture());
+            assertEquals(1, backend.created().size());
+            ImageData image = backend.lastImage();
+            int x = Math.round(second.uv().x() * image.width());
+            int y = Math.round(second.uv().y() * image.height());
+            for (int j = -1; j <= 1; j++) {
+                for (int i = -1; i <= 1; i++) {
+                    assertEquals(42, image.pixels()[((y + j) * image.width() + x + i) * 4]);
+                }
+            }
+        }
+        assertEquals(1, backend.destroyed().size());
+    }
+
     private static final Viewport VIEWPORT = TestViewports.HIDPI;
     private static final ImageData IMAGE = new ImageData(1, 1, new byte[4]);
 
