@@ -13,6 +13,8 @@ lwjgl-glfw = { module = "org.lwjgl:lwjgl-glfw" }
 lwjgl-opengl = { module = "org.lwjgl:lwjgl-opengl" }
 lwjgl-vulkan = { module = "org.lwjgl:lwjgl-vulkan" }
 lwjgl-stb = { module = "org.lwjgl:lwjgl-stb" }
+lwjgl-harfbuzz = { module = "org.lwjgl:lwjgl-harfbuzz" }
+lwjgl-msdfgen = { module = "org.lwjgl:lwjgl-msdfgen" }
 
 slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
 slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }

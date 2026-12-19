@@ -67,7 +67,7 @@ jobs:
       run: chmod +x gradlew
 
     # `build` runs the tests and `assemble`, which depends on `buildReleaseJar`:
-    # the fat JAR, the sources JAR and the Javadoc JAR (all in build/).
+    # the complete, thin, sources and Javadoc JARs (all in build/).
     - name: Build, test, and package artifacts
       shell: bash
       run: ./gradlew build

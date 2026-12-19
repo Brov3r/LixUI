@@ -9,10 +9,7 @@ group = 'com.lixui'
 
 // Artifacts go into build/ unless BUILD_PATH points somewhere else.
 def customBuildPath = providers.environmentVariable('BUILD_PATH').orNull ?: layout.buildDirectory.get().asFile
-def lwjglVersion = libs.versions.lwjgl.get()
-def slf4jVersion = libs.versions.slf4j.get()
-def lwjglModules = ['lwjgl', 'lwjgl-glfw', 'lwjgl-opengl', 'lwjgl-stb']
-def lwjglApiModules = lwjglModules + ['lwjgl-vulkan']
+def lwjglModules = ['lwjgl', 'lwjgl-glfw', 'lwjgl-opengl', 'lwjgl-stb', 'lwjgl-harfbuzz', 'lwjgl-msdfgen']
 def osName = System.getProperty('os.name').toLowerCase(Locale.ROOT)
 
 repositories {
@@ -47,6 +44,10 @@ sourceSets {
 }
 
 configurations {
+    releaseNatives {
+        canBeConsumed = false
+        canBeResolved = true
+    }
     demoNatives {
         canBeConsumed = false
         canBeResolved = true
@@ -70,6 +71,8 @@ dependencies {
     api libs.lwjgl.opengl
     api libs.lwjgl.vulkan
     api libs.lwjgl.stb
+    implementation libs.lwjgl.harfbuzz
+    implementation libs.lwjgl.msdfgen
     api libs.slf4j.api
 
     testImplementation platform(libs.junit.bom)
@@ -83,6 +86,18 @@ dependencies {
     demoNatives platform(libs.lwjgl.bom)
     lwjglModules.each { String module ->
         demoNatives("org.lwjgl:${module}::$lwjglNatives")
+    }
+    if (lwjglNatives.startsWith('natives-macos')) {
+        demoNatives("org.lwjgl:lwjgl-vulkan::$lwjglNatives")
+    }
+    releaseNatives platform(libs.lwjgl.bom)
+    ['windows', 'linux', 'macos'].each { os ->
+        def modules = os == 'macos' ? lwjglModules + ['lwjgl-vulkan'] : lwjglModules
+        modules.each { module ->
+            ['', '-arm64'].each { arch ->
+                releaseNatives("org.lwjgl:${module}::natives-${os}${arch}")
+            }
+        }
     }
 }
 
@@ -115,9 +130,13 @@ def lwjglJvmArgs = ['--enable-native-access=ALL-UNNAMED', '--sun-misc-unsafe-mem
 tasks.withType(Test).configureEach {
     jvmArgs lwjglJvmArgs
     useJUnitPlatform()
+    systemProperty 'junit.jupiter.params.displayname.default', '{displayName} [{index}] {arguments}'
     testLogging {
-        events 'passed', 'skipped', 'failed'
+        events 'skipped', 'failed'
         exceptionFormat = 'full'
+        info {
+            events 'passed', 'skipped', 'failed'
+        }
     }
 }
 
@@ -133,28 +152,28 @@ tasks.withType(Jar).configureEach {
     }
 }
 
-// Project dependencies use Gradle's normal Java variants; the published JAR shades private code.
+// The thin JAR reuses the application's dependency classpath.
 tasks.named('jar') {
     archiveClassifier.set('thin')
 }
 
 tasks.named('shadowJar') {
     group = 'build'
-    description = 'Builds the library with its private SVG implementation.'
+    description = 'Bundles runtime dependencies and desktop natives for x64 and ARM64.'
     archiveClassifier.set('')
+    configurations = [project.configurations.runtimeClasspath, project.configurations.releaseNatives]
 
-    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     filesMatching('META-INF/LICENSE') {
         path = 'META-INF/licenses/JSVG.txt'
     }
-    mergeServiceFiles()
-    relocate 'com.github.weisj.jsvg', 'com.lixui.internal.jsvg'
-
-    // Native bindings and the logging facade must use the host application's class identity.
-    dependencies {
-        exclude(dependency('org.lwjgl:.*'))
-        exclude(dependency('org.slf4j:slf4j-api'))
+    from('licenses') {
+        into 'META-INF/licenses'
     }
+    filesMatching('META-INF/services/**') {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    }
+    mergeServiceFiles()
 
     exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/INDEX.LIST',
             'module-info.class', 'META-INF/versions/*/module-info.class'
@@ -162,6 +181,7 @@ tasks.named('shadowJar') {
     manifest {
         attributes(
                 'Implementation-Title': rootProject.name,
+                'Multi-Release': 'true',
                 'Implementation-Version': project.version.toString(),
                 'Implementation-Vendor': 'LixUI'
         )
@@ -170,8 +190,8 @@ tasks.named('shadowJar') {
 
 tasks.register('buildReleaseJar') {
     group = 'build'
-    description = 'Builds the fat JAR, the sources JAR and the Javadoc JAR.'
-    dependsOn 'sourcesJar', 'javadocJar', 'shadowJar'
+    description = 'Builds the complete, thin, sources and Javadoc JARs.'
+    dependsOn 'jar', 'sourcesJar', 'javadocJar', 'shadowJar'
 }
 
 tasks.named('assemble') {
@@ -308,6 +328,7 @@ publishing {
     publications {
         mavenJava(MavenPublication) {
             artifact tasks.named('shadowJar')
+            artifact tasks.named('jar')
             artifact tasks.named('sourcesJar')
             artifact tasks.named('javadocJar')
 
@@ -322,31 +343,6 @@ publishing {
                     }
                 }
 
-                // The fat JAR replaces `components.java`, so API dependencies are declared manually.
-                withXml {
-                    Node root = asNode()
-
-                    Node managedDependencies = root.appendNode('dependencyManagement').appendNode('dependencies')
-                    Node bom = managedDependencies.appendNode('dependency')
-                    bom.appendNode('groupId', 'org.lwjgl')
-                    bom.appendNode('artifactId', 'lwjgl-bom')
-                    bom.appendNode('version', lwjglVersion)
-                    bom.appendNode('type', 'pom')
-                    bom.appendNode('scope', 'import')
-
-                    Node dependencies = root.appendNode('dependencies')
-                    Node logging = dependencies.appendNode('dependency')
-                    logging.appendNode('groupId', 'org.slf4j')
-                    logging.appendNode('artifactId', 'slf4j-api')
-                    logging.appendNode('version', slf4jVersion)
-                    logging.appendNode('scope', 'compile')
-                    lwjglApiModules.each { String artifactId ->
-                        Node dependency = dependencies.appendNode('dependency')
-                        dependency.appendNode('groupId', 'org.lwjgl')
-                        dependency.appendNode('artifactId', artifactId)
-                        dependency.appendNode('scope', 'compile')
-                    }
-                }
             }
         }
     }

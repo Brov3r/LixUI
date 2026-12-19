@@ -63,6 +63,7 @@ jobs:
 
         artifacts=(
           "build/LixUI-${version}.jar"
+          "build/LixUI-${version}-thin.jar"
           "build/LixUI-${version}-sources.jar"
           "build/LixUI-${version}-javadoc.jar"
         )
@@ -77,6 +78,7 @@ jobs:
         cd build
         sha256sum \
           "LixUI-${version}.jar" \
+          "LixUI-${version}-thin.jar" \
           "LixUI-${version}-sources.jar" \
           "LixUI-${version}-javadoc.jar" > SHA256SUMS.txt
         cat SHA256SUMS.txt
@@ -175,6 +177,7 @@ jobs:
 
         gh release create "$GITHUB_REF_NAME" \
           "build/LixUI-${version}.jar" \
+          "build/LixUI-${version}-thin.jar" \
           "build/LixUI-${version}-sources.jar" \
           "build/LixUI-${version}-javadoc.jar" \
           build/SHA256SUMS.txt \
