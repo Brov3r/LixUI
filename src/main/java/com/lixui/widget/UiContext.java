@@ -577,6 +577,22 @@ public final class UiContext implements AutoCloseable {
     }
 
     /**
+     * Creates a font with lazy Unicode pages tracked until the font or context is released.
+     *
+     * @param primary preferred face and source of line metrics
+     * @param pixelSize positive rasterization height
+     * @param fallbacks faces tried in order for missing glyphs
+     * @return font owned by this context
+     * @throws IllegalStateException if the context is closed
+     * @throws IllegalArgumentException if the size or a face is invalid
+     * @throws NullPointerException if a face or the list is null
+     */
+    public Font createDynamicFont(FontData primary, float pixelSize, List<FontData> fallbacks) {
+        ensureOpen();
+        return registerFont(renderer.createDynamicFont(primary, pixelSize, fallbacks));
+    }
+
+    /**
      * Rasterizes and uploads a styled font with the default character set and tracks its atlas.
      *
      * @param data font data

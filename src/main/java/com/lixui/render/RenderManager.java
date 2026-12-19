@@ -44,6 +44,7 @@ public final class RenderManager {
     private final DrawList drawList = new DrawList(Rect.EMPTY);
     private final Deque<Transform> transforms = new ArrayDeque<>();
     private final Map<Font, Texture> fontAtlases = new IdentityHashMap<>();
+    private final Map<Font, Map<ImageData, Texture>> dynamicPages = new IdentityHashMap<>();
     private final MaskMesh<Rect> rectangularMask = new MaskMesh<>();
     private final MaskMesh<Rect> roundedMask = new MaskMesh<>();
     private final MaskMesh<Point> ellipticalMask = new MaskMesh<>();
@@ -316,6 +317,24 @@ public final class RenderManager {
     }
 
     /**
+     * Creates a regular font with additional Unicode pages uploaded when first drawn.
+     * Release all pages together with {@link #destroyFont(Font)}.
+     *
+     * @param primary preferred face and source of line metrics
+     * @param pixelSize positive rasterization height
+     * @param fallbacks ordered list of faces for unsupported characters
+     * @return font owned by this manager
+     * @throws NullPointerException if a face or the fallback list is null
+     * @throws IllegalArgumentException if the size or a face is invalid
+     */
+    public Font createDynamicFont(FontData primary, float pixelSize, List<FontData> fallbacks) {
+        Font font = Font.loadDynamic(primary, pixelSize, fallbacks);
+        fontAtlases.put(font, backend.createTexture(font.atlas()));
+        dynamicPages.put(font, new IdentityHashMap<>());
+        return font;
+    }
+
+    /**
      * Rasterizes a TrueType font with letter spacing and uploads its glyph atlas to the backend.
      * The default character set covers printable ASCII, Latin-1 and Cyrillic.
      *
@@ -476,6 +495,10 @@ public final class RenderManager {
     public void destroyFont(Font font) {
         Objects.requireNonNull(font, "font");
         Texture atlas = fontAtlases.remove(font);
+        Map<ImageData, Texture> pages = dynamicPages.remove(font);
+        if (pages != null) {
+            pages.values().forEach(backend::destroyTexture);
+        }
         if (atlas != null) {
             backend.destroyTexture(atlas);
         }
@@ -752,7 +775,7 @@ public final class RenderManager {
             glyphs.add(positionGlyph(glyph, x, y, transform));
             colors.add(applyOpacity(Objects.requireNonNull(colorAt.apply(index), "color")));
         });
-        target.text(atlas, glyphs, colors, transform);
+        submitText(target, layout.font(), atlas, glyphs, colors, transform);
     }
 
     private Texture requireAtlas(Font font) {
@@ -765,8 +788,7 @@ public final class RenderManager {
 
     private TextGlyph positionGlyph(TextGlyph glyph, float x, float y, Transform transform) {
         Rect bounds = glyph.bounds();
-        Rect moved = new Rect(bounds.x() + x, bounds.y() + y, bounds.width(), bounds.height());
-        return new TextGlyph(snapToPixel(moved, transform), glyph.uv());
+        return new TextGlyph(snapToPixel(bounds, transform, x, y), glyph.uv());
     }
 
     private void drawText(Font font, String text, float x, float y, Paint paint,
@@ -790,17 +812,41 @@ public final class RenderManager {
             glyphs.add(positioned);
             colors.add(solid != null ? solid : paint.colorAt(positioned.bounds().center()));
         }
-        target.text(atlas, glyphs, colors, transform);
+        submitText(target, font, atlas, glyphs, colors, transform);
+    }
+
+    private void submitText(DrawList target, Font font, Texture atlas, List<TextGlyph> glyphs,
+                            List<Color> colors, Transform transform) {
+        Map<ImageData, Texture> pages = dynamicPages.get(font);
+        if (pages == null) {
+            target.text(atlas, glyphs, colors, transform);
+            return;
+        }
+        // Only adjacent glyphs may be batched together: combining marks can overlap.
+        int start = 0;
+        while (start < glyphs.size()) {
+            ImageData image = font.atlas(glyphs.get(start));
+            int end = start + 1;
+            while (end < glyphs.size() && font.atlas(glyphs.get(end)) == image) {
+                end++;
+            }
+            Texture texture = image == font.atlas() ? atlas : pages.computeIfAbsent(image, backend::createTexture);
+            target.text(texture, glyphs.subList(start, end), colors.subList(start, end), transform);
+            start = end;
+        }
     }
 
     private Rect snapToPixel(Rect bounds, Transform transform) {
-        if (!isTranslation(transform)) {
-            return bounds;
+        return snapToPixel(bounds, transform, 0, 0);
+    }
+
+    private Rect snapToPixel(Rect bounds, Transform transform, float dx, float dy) {
+        float x = bounds.x() + dx;
+        float y = bounds.y() + dy;
+        if (isTranslation(transform)) {
+            x = Math.round((x + transform.m02()) * viewport.scaleX()) / viewport.scaleX() - transform.m02();
+            y = Math.round((y + transform.m12()) * viewport.scaleY()) / viewport.scaleY() - transform.m12();
         }
-        float x = Math.round((bounds.x() + transform.m02()) * viewport.scaleX()) / viewport.scaleX()
-                - transform.m02();
-        float y = Math.round((bounds.y() + transform.m12()) * viewport.scaleY()) / viewport.scaleY()
-                - transform.m12();
         if (x == bounds.x() && y == bounds.y()) {
             return bounds;
         }

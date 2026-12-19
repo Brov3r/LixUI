@@ -22,10 +22,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * A rasterized TrueType font baked into an RGBA atlas.
- * Glyphs are rasterized with stb_truetype at construction time and packed into a single atlas whose
- * white RGB channels carry coverage in the alpha channel. The atlas is uploaded to a backend texture
- * by {@code RenderManager.createFont(FontData, float)}.
+ * A TrueType font rasterized into RGBA pages with coverage in the alpha channel.
+ * Fixed fonts use one page. Dynamic fonts add immutable pages on demand.
  * Layout uses a top-left origin and supports kerning, explicit newlines and tab stops.
  */
 public final class Font {
@@ -38,6 +36,7 @@ public final class Font {
     private static final int[] DEFAULT_CODEPOINTS = buildDefaultCodepoints();
 
     private final ImageData atlas;
+    private DynamicAtlas dynamic;
     private final float pixelSize;
     private final float ascent;
     private final float descent;
@@ -207,6 +206,11 @@ public final class Font {
      */
     public static Font load(FontData data, float pixelSize, int[] codepoints,
                             FontStyle style, float letterSpacing) {
+        return bake(data, pixelSize, codepoints, style, letterSpacing, true);
+    }
+
+    static Font bake(FontData data, float pixelSize, int[] codepoints,
+                     FontStyle style, float letterSpacing, boolean bakeKerning) {
         Objects.requireNonNull(data, "data");
         Objects.requireNonNull(codepoints, "codepoints");
         Objects.requireNonNull(style, "style");
@@ -226,10 +230,7 @@ public final class Font {
 
         ByteBuffer bytes = data.buffer();
         STBTTFontinfo info = STBTTFontinfo.create();
-        int offset = STBTruetype.stbtt_GetFontOffsetForIndex(bytes, 0);
-        if (offset < 0 || !STBTruetype.stbtt_InitFont(info, bytes, offset)) {
-            throw new IllegalArgumentException("Font data has no TrueType outlines.");
-        }
+        initialize(info, bytes);
         float scale = STBTruetype.stbtt_ScaleForPixelHeight(info, pixelSize);
 
         float ascent;
@@ -331,7 +332,7 @@ public final class Font {
         }
 
         Map<Long, Float> kerning = new HashMap<>();
-        if (baked.size() <= MAX_KERNING_CODEPOINTS) {
+        if (bakeKerning && baked.size() <= MAX_KERNING_CODEPOINTS) {
             for (Glyph first : baked) {
                 for (Glyph second : baked) {
                     int pair = STBTruetype.stbtt_GetCodepointKernAdvance(
@@ -345,6 +346,43 @@ public final class Font {
 
         return new Font(new ImageData(packing.width(), packing.height(), packing.pixels()),
                 pixelSize, ascent, descent, lineHeight, letterSpacing, style, glyphs, kerning);
+    }
+
+    static void initialize(STBTTFontinfo info, ByteBuffer bytes) {
+        int offset = STBTruetype.stbtt_GetFontOffsetForIndex(bytes, 0);
+        if (offset < 0 || !STBTruetype.stbtt_InitFont(info, bytes, offset)) {
+            throw new IllegalArgumentException("Font data has no TrueType outlines.");
+        }
+    }
+
+    /**
+     * Loads a regular font with the default page and adds pages on first access. Missing code
+     * points use the first supporting fallback, aligned to the primary baseline. Pages remain
+     * valid for the lifetime of the font.
+     *
+     * @param primary preferred face and source of line metrics
+     * @param pixelSize positive rasterization height
+     * @param fallbacks additional faces in lookup order
+     * @return font with lazy Unicode coverage
+     * @throws NullPointerException if a face or the fallback list is null
+     * @throws IllegalArgumentException if the size or a font face is invalid
+     */
+    public static Font loadDynamic(FontData primary, float pixelSize, List<FontData> fallbacks) {
+        Font font = load(primary, pixelSize);
+        font.dynamic = new DynamicAtlas(font, primary, List.copyOf(fallbacks));
+        return font;
+    }
+
+    /**
+     * Returns the atlas page addressed by a glyph from this font's layout.
+     *
+     * @param glyph positioned glyph retaining its original UV region
+     * @return immutable page supplying its bitmap
+     * @throws NullPointerException if the glyph is null
+     */
+    public ImageData atlas(TextGlyph glyph) {
+        Objects.requireNonNull(glyph, "glyph");
+        return dynamic == null ? atlas : dynamic.image(glyph.uv());
     }
 
     /**
@@ -424,12 +462,17 @@ public final class Font {
     }
 
     /**
-     * Returns the baked glyph for a code point.
+     * Returns a glyph, loading its page for dynamic fonts when necessary.
      *
      * @param codepoint Unicode code point
      * @return the glyph, or null when the code point is not baked or the font has no such glyph
      */
     public Glyph glyph(int codepoint) {
+        Glyph value = baked(codepoint);
+        return value != null || dynamic == null ? value : dynamic.glyph(codepoint);
+    }
+
+    Glyph baked(int codepoint) {
         return codepoint >= 0 && codepoint < commonGlyphs.length
                 ? commonGlyphs[codepoint] : glyphs.get(codepoint);
     }
@@ -453,6 +496,9 @@ public final class Font {
      * @return the horizontal adjustment in logical UI units, or zero when no pair is baked
      */
     public float kerning(int first, int second) {
+        if (dynamic != null && (baked(first) == null || baked(second) == null)) {
+            return dynamic.kerning(first, second);
+        }
         if ((first | second) >= 0 && (first | second) < asciiKerning.length) {
             float[] row = asciiKerning[first];
             return row == null ? 0 : row[second];
@@ -831,7 +877,7 @@ public final class Font {
     }
 
     private LineSpec truncate(LineSpec line, float maxWidth) {
-        String ellipsis = glyphs.containsKey(0x2026) ? "\u2026" : "...";
+        String ellipsis = glyph(0x2026) != null ? "\u2026" : "...";
         String text = line.text();
         int keep = text.length();
         if (maxWidth > 0) {

@@ -643,6 +643,54 @@ class RenderManagerTest {
     }
 
     @Test
+    void lazyPagesKeepRunOrderAndReleaseUploadedTextures() {
+        FontData data = SystemFonts.findDefault().orElse(null);
+        Assumptions.assumeTrue(data != null);
+        TestBackend backend = new TestBackend();
+        RenderManager manager = new RenderManager(backend);
+        manager.resize(VIEWPORT);
+        Font font = manager.createDynamicFont(data, 20, List.of());
+        Assumptions.assumeTrue(font.glyph('Ω') != null);
+        var layout = font.layoutBlockRelative("AΩΩB", TextStyle.DEFAULT);
+        assertEquals(1, backend.created().size());
+        manager.begin();
+        manager.textLayout(layout, 0, 0, i -> i == 1 ? RED : Color.BLACK);
+        manager.end();
+        var commands = backend.lastDrawList().commands();
+        assertEquals(3, commands.size());
+        assertEquals(2, backend.created().size());
+        assertSame(backend.created().getFirst(), ((TextCommand) commands.getFirst()).texture());
+        TextCommand greek = (TextCommand) commands.get(1);
+        assertSame(backend.created().getLast(), greek.texture());
+        assertEquals(List.of(RED, Color.BLACK), greek.colors());
+        assertSame(backend.created().getFirst(), ((TextCommand) commands.getLast()).texture());
+        manager.begin();
+        manager.text(font, "Ω", 0, 0, RED);
+        manager.end();
+        assertEquals(2, backend.created().size());
+        manager.destroyFont(font);
+        manager.destroyFont(font);
+        assertEquals(2, backend.destroyed().size());
+        assertTrue(backend.destroyed().containsAll(backend.created()));
+    }
+
+    @Test
+    void picksFallbackForAnIconMissingFromThePrimaryFace() {
+        FontData primary = SystemFonts.find("Arial").orElse(null);
+        FontData icons = SystemFonts.find("SegoeIcons").orElse(null);
+        Assumptions.assumeTrue(primary != null && icons != null);
+        int icon = 0xE700;
+        Font plain = Font.load(primary, 20, new int[]{icon});
+        Font reference = Font.load(icons, 20, new int[]{icon});
+        Assumptions.assumeTrue(plain.glyph(icon) == null && reference.glyph(icon) != null);
+        Font font = Font.loadDynamic(primary, 20, List.of(icons));
+        assertEquals(reference.advance(icon), font.advance(icon));
+        assertEquals(plain.ascent(), font.ascent());
+        assertEquals(0, font.kerning('A', icon));
+        assertEquals(3, font.layout("A\uE700B", 0, 0).size());
+    }
+
+    @Test
     void createsFontsDrawsTextAndReleasesTheirAtlases() {
         FontData data = SystemFonts.findDefault().orElse(null);
         Assumptions.assumeTrue(data != null, "No readable system font is installed.");
