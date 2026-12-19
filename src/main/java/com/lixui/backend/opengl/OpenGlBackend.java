@@ -20,6 +20,7 @@ import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL32;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.system.MemoryStack;
 
@@ -52,6 +53,8 @@ public final class OpenGlBackend implements RenderBackend {
     private int vertexArray;
     private int vertexBuffer;
     private int vertexCapacity;
+    private final long[] uploadFences = new long[3];
+    private int uploadSlot;
     private int viewportLocation;
     private int textureLocation;
     private int paintLocation;
@@ -309,11 +312,7 @@ public final class OpenGlBackend implements RenderBackend {
         GL30.glBindVertexArray(vertexArray);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vertexBuffer);
         vertices.flip();
-        if (vertexCapacity < vertices.remaining()) {
-            vertexCapacity = vertices.capacity();
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, (long) vertexCapacity * Float.BYTES, GL15.GL_STREAM_DRAW);
-        }
-        GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, vertices);
+        int baseVertex = uploadVertices();
         vertices.clear();
 
         GL20.glUseProgram(program);
@@ -357,9 +356,11 @@ public final class OpenGlBackend implements RenderBackend {
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, textureId);
                 boundTexture = textureId;
             }
-            GL11.glDrawArrays(GL11.GL_TRIANGLES, batch.firstVertex(), batch.vertexCount());
+            GL11.glDrawArrays(GL11.GL_TRIANGLES, baseVertex + batch.firstVertex(), batch.vertexCount());
             drawCallCount++;
         }
+        uploadFences[uploadSlot] = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        uploadSlot = (uploadSlot + 1) % uploadFences.length;
 
         GL11.glColorMask(true, true, true, true);
         if (usesStencil) {
@@ -407,6 +408,7 @@ public final class OpenGlBackend implements RenderBackend {
         textures.clear();
         whiteTexture = null;
         viewport = null;
+        clearUploadFences();
         if (vertexBuffer != 0) {
             GL15.glDeleteBuffers(vertexBuffer);
             vertexBuffer = 0;
@@ -422,6 +424,34 @@ public final class OpenGlBackend implements RenderBackend {
         if (vertices != null) {
             MemoryUtil.memFree(vertices);
             vertices = null;
+        }
+    }
+
+    private int uploadVertices() {
+        int count = vertices.remaining() / DrawBatch.FLOATS_PER_VERTEX;
+        long fence = uploadFences[uploadSlot];
+        int status = fence == 0 ? GL32.GL_ALREADY_SIGNALED : GL32.glClientWaitSync(fence, 0, 0);
+        if (count > vertexCapacity || status == GL32.GL_TIMEOUT_EXPIRED || status == GL32.GL_WAIT_FAILED) {
+            // Orphan the store rather than stalling the host if the GPU is still using this slot.
+            clearUploadFences();
+            vertexCapacity = vertices.capacity() / DrawBatch.FLOATS_PER_VERTEX;
+            long bytes = (long) vertexCapacity * DrawBatch.FLOATS_PER_VERTEX * Float.BYTES;
+            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, bytes * uploadFences.length, GL15.GL_STREAM_DRAW);
+        } else if (fence != 0) {
+            GL32.glDeleteSync(fence);
+            uploadFences[uploadSlot] = 0;
+        }
+        int first = vertexCapacity * uploadSlot;
+        GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, (long) first * DrawBatch.FLOATS_PER_VERTEX * Float.BYTES, vertices);
+        return first;
+    }
+
+    private void clearUploadFences() {
+        for (int i = 0; i < uploadFences.length; i++) {
+            if (uploadFences[i] != 0) {
+                GL32.glDeleteSync(uploadFences[i]);
+                uploadFences[i] = 0;
+            }
         }
     }
 
