@@ -3,6 +3,9 @@ package com.lixui.widget.container;
 import com.lixui.geometry.Rect;
 import com.lixui.graphics.Color;
 import com.lixui.input.InputState;
+import com.lixui.input.Key;
+import com.lixui.input.event.CharTyped;
+import com.lixui.input.event.KeyPressed;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
 import com.lixui.input.event.FocusChanged;
@@ -29,6 +32,51 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TableTest {
+    @Test
+    void movesSharedRowsOnceAndCopiesInSortedOrder() {
+        Table table = new Table();
+        table.addColumn("ID");
+        table.addColumn("Name");
+        Table.Row row = table.addRow("2", "Second");
+        table.addRow(row);
+        Table.Row first = table.addRow("1", "First");
+        table.setSelectionMode(Table.SelectionMode.MULTIPLE);
+        table.setSelectedRows(List.of(row, first));
+        table.setSort(0, Table.SortOrder.ASCENDING);
+        table.moveColumn(0, 1);
+        assertEquals(1, table.sortColumn());
+        assertEquals("First\t1\nSecond\t2\nSecond\t2", table.selectionText());
+    }
+
+    @Test
+    void editsFrozenColumnAtScrolledPositionAndCancelsNextEdit() {
+        try (WidgetManager ui = new WidgetManager(new InputState(), new TestBackend())) {
+            ui.resize(TestViewports.LOGICAL);
+            Table table = new Table();
+            table.setSize(220, 180);
+            table.addColumn("A", 100);
+            table.addColumn("B", 200);
+            table.addColumn("C", 100);
+            Table.Row row = table.addRow("old", "kept", "last");
+            table.setEditable(true);
+            table.setFrozenColumns(1);
+            ui.add(table);
+            ui.layout();
+            table.setScroll(150, 0);
+            ui.render();
+            assertTrue(table.onDoubleClick(25, 45, MouseButton.LEFT, Modifiers.NONE));
+            assertEquals(0, ui.focused().bounds().x());
+            ui.handle(new CharTyped('x'));
+            ui.handle(new KeyPressed(Key.ENTER, Modifiers.NONE, false));
+            assertEquals("x", row.cell(0).text());
+            assertTrue(table.editCell(row, 1));
+            assertEquals(100, ui.focused().bounds().x());
+            ui.handle(new CharTyped('y'));
+            ui.handle(new KeyPressed(Key.ESCAPE, Modifiers.NONE, false));
+            assertEquals("kept", row.cell(1).text());
+        }
+    }
+
     @Test
     void sortsNumbersPreciselyBeforeTextRegardlessOfInsertionOrder() {
         Table table = new Table();

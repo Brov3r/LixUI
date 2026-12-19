@@ -29,6 +29,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VirtualListTest {
     @Test
+    void preservesVisibleKeyAndSelectionAndRebindsOnlyChangedRows() {
+        VirtualList list = list(0, 20, 200, 40);
+        list.setSelectionMode(VirtualList.SelectionMode.MULTIPLE);
+        list.setItemIds(List.of("a", "b", "c", "d", "e"));
+        list.setSelectedIndices(List.of(1, 4));
+        list.setScrollY(27);
+        List<Integer> bound = new ArrayList<>();
+        list.setRowWidgets(Row::new, (row, index) -> bound.add(index));
+        list.layout(list.bounds());
+        list.setItemIds(List.of("x", "a", "b", "c", "d"));
+        list.layout(list.bounds());
+        assertEquals(-7, list.rowBounds(2).y());
+        assertEquals(List.of(2), list.selectedIndices());
+        assertEquals(2, list.activeIndex());
+        bound.clear();
+        list.refreshRows(3, 4);
+        list.layout(list.bounds());
+        assertEquals(List.of(3), bound);
+        assertThrows(IllegalArgumentException.class, () -> list.setItemIds(List.of("x", "x")));
+        assertEquals(5, list.itemCount());
+    }
+
+    @Test
     void recyclesVariableHeightRowsAndKeepsInteractionBoundToTheOriginalItem() {
         try (WidgetManager manager = manager()) {
             VirtualList list = list(100_000, 20, 200, 100);

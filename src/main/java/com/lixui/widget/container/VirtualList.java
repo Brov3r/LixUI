@@ -18,6 +18,7 @@ import com.lixui.widget.Widget;
 
 import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -103,6 +104,87 @@ public class VirtualList extends Panel {
     private float pointerX;
     private float pointerY;
     private boolean pointerInside;
+    private List<?> itemIds;
+
+    /**
+     * Replaces the item sequence, preserving selection and the first visible item's pixel offset
+     * by ID across insertions and moves. A removed anchor falls back to its previous index.
+     * Install the new data before calling this method. Calling setItemCount resumes index mode.
+     *
+     * @param ids unique immutable keys in the new display order
+     * @throws NullPointerException if the list or any key is null
+     * @throws IllegalArgumentException if keys repeat or a row height is invalid
+     */
+    public final void setItemIds(List<?> ids) {
+        List<?> next = List.copyOf(ids);
+        var positions = new HashMap<Object, Integer>();
+        for (int i = 0; i < next.size(); i++) {
+            if (positions.put(next.get(i), i) != null) {
+                throw new IllegalArgumentException("Duplicate row ID.");
+            }
+        }
+        if (itemIds == null) {
+            setItemCount(next.size());
+            itemIds = next;
+            refreshRowWidgets();
+            return;
+        }
+        int first = itemCount == 0 || metricsDirty ? -1 : firstVisibleIndex();
+        double offset = first < 0 ? 0 : scrollY - rowTop(first);
+        int target = first < 0 ? -1 : positions.getOrDefault(itemIds.get(first), first);
+        LinkedHashSet<Integer> selection = new LinkedHashSet<>();
+        for (int index : selected) {
+            Integer moved = positions.get(itemIds.get(index));
+            if (moved != null) {
+                selection.add(moved);
+            }
+        }
+        activeIndex = activeIndex < 0 ? -1 : positions.getOrDefault(itemIds.get(activeIndex), -1);
+        anchorIndex = anchorIndex < 0 ? -1 : positions.getOrDefault(itemIds.get(anchorIndex), -1);
+        itemIds = next;
+        itemCount = next.size();
+        metricsDirty = true;
+        refreshRowWidgets();
+        ensureMetrics();
+        if (target >= 0 && itemCount > 0) {
+            target = Math.min(target, itemCount - 1);
+            scrollY = Math.min(rowTop(target) + offset, Math.nextDown(rowBottom(target)));
+        }
+        scrollTo(scrollY);
+        invalidateLayout();
+        applySelection(selection);
+    }
+
+    /**
+     * Rebinds only the affected row widgets at the next layout. Offscreen rows need no work.
+     * Call invalidateRowHeights separately when heights have also changed.
+     *
+     * @param start inclusive first index
+     * @param end exclusive last index
+     * @throws IndexOutOfBoundsException if the range is invalid
+     */
+    public final void refreshRows(int start, int end) {
+        Objects.checkFromToIndex(start, end, itemCount);
+        if (rows != null) {
+            rows.clear(start, end);
+            invalidateLayout();
+        }
+        invalidatePaint();
+    }
+
+    /**
+     * Returns the position of a row in local coordinates, including offscreen rows.
+     *
+     * @param index row index
+     * @return unclipped row rectangle
+     * @throws IndexOutOfBoundsException if the row is absent
+     */
+    public final Rect rowBounds(int index) {
+        Objects.checkIndex(index, itemCount);
+        ensureMetrics();
+        double top = rowTop(index);
+        return new Rect(0, (float) (top - scrollY), rowWidth(), (float) (rowBottom(index) - top));
+    }
 
     /**
      * Creates an empty virtual list with clipping and keyboard focus enabled.
@@ -172,6 +254,13 @@ public class VirtualList extends Panel {
             }
         }
 
+        void clear(int start, int end) {
+            var affected = active.subMap(start, true, end, false);
+            while (!affected.isEmpty()) {
+                recycle(affected.pollFirstEntry().getValue());
+            }
+        }
+
         private void recycle(T row) {
             if (remove(row)) {
                 pool.addLast(row);
@@ -219,8 +308,7 @@ public class VirtualList extends Panel {
         }
 
         private void place(T row, int index) {
-            double top = rowTop(index);
-            row.layout(new Rect(0, (float) (top - scrollY), rowWidth(), (float) (rowBottom(index) - top)));
+            row.layout(rowBounds(index));
         }
     }
 
@@ -269,6 +357,7 @@ public class VirtualList extends Panel {
         if (rowHeightProvider != null) {
             validateVariableRowCount(itemCount);
         }
+        itemIds = null;
         invalidateLayout();
         if (this.itemCount == itemCount) {
             metricsDirty = true;
@@ -997,8 +1086,10 @@ public class VirtualList extends Panel {
         }
         selected.clear();
         selected.addAll(next);
+        List<Integer> snapshot = List.copyOf(selected);
+        valueChanged(snapshot);
         if (selectionListener != null) {
-            selectionListener.accept(List.copyOf(selected));
+            selectionListener.accept(snapshot);
         }
     }
 

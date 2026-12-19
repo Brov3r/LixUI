@@ -5,6 +5,7 @@ import com.lixui.geometry.Rect;
 import com.lixui.geometry.Size;
 import com.lixui.graphics.Color;
 import com.lixui.graphics.Paint;
+import com.lixui.input.Key;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
 import com.lixui.platform.Cursor;
@@ -133,6 +134,209 @@ public class Table extends Panel {
     private float resizeStartX;
     private float resizeStartWidth;
     private boolean suppressClick;
+    private int frozenColumns;
+    private float frozenWidth;
+    private int movingColumn = -1;
+    private boolean columnsMovable;
+    private boolean editable;
+    private Editor editor;
+
+    /**
+     * Keeps a prefix of columns stationary while scrolling horizontally.
+     *
+     * @param count number of leading columns to freeze, zero disables freezing
+     * @throws IllegalArgumentException if the count is outside the column range
+     */
+    public final void setFrozenColumns(int count) {
+        if (count < 0 || count > columns.size()) {
+            throw new IllegalArgumentException("Invalid frozen column count.");
+        }
+        frozenColumns = count;
+        invalidateLayout();
+    }
+
+    /**
+     * Enables column movement by dragging headers away from resize grips.
+     *
+     * @param movable true to enable header dragging
+     */
+    public final void setColumnsMovable(boolean movable) {
+        columnsMovable = movable;
+    }
+
+    /**
+     * Moves a column and the corresponding cells, keeping the sorted column selected.
+     *
+     * @param from current index
+     * @param to destination index
+     * @throws IllegalArgumentException if either index is outside the table
+     */
+    public final void moveColumn(int from, int to) {
+        requireColumnIndex(from);
+        requireColumnIndex(to);
+        if (from == to) {
+            return;
+        }
+        finishEdit(true);
+        Column sorted = sortColumn < 0 ? null : columns.get(sortColumn);
+        columns.add(to, columns.remove(from));
+        Set<Row> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Row row : rows) {
+            if (visited.add(row) && row.size() > Math.min(from, to)) {
+                while (row.size() <= Math.max(from, to)) {
+                    row.add("");
+                }
+                row.cells.add(to, row.cells.remove(from));
+            }
+        }
+        sortColumn = sorted == null ? -1 : indexOfColumn(sorted);
+        invalidateSortCache();
+        invalidateLayout();
+    }
+
+    /**
+     * Enables double-click editing. Enter or focus loss commits; Escape cancels.
+     *
+     * @param editable true to allow inline text edits
+     */
+    public final void setEditable(boolean editable) {
+        this.editable = editable;
+        if (!editable) {
+            finishEdit(false);
+        }
+    }
+
+    /**
+     * Starts editing a visible cell, including an empty trailing cell.
+     *
+     * @param row row belonging to this table
+     * @param column zero-based column index
+     * @return true if the cell editor opened
+     * @throws IllegalArgumentException if the column is invalid
+     */
+    public final boolean editCell(Row row, int column) {
+        requireColumnIndex(column);
+        if (!editable || !isEnabled() || indexOfRow(row) < 0) {
+            return false;
+        }
+        finishEdit(true);
+        computeLayout();
+        Rect bounds = cellBounds(row, column);
+        if (bounds.isEmpty()) {
+            return false;
+        }
+        editor = new Editor(row, column);
+        add(editor);
+        editor.layout(bounds);
+        editor.selectAll();
+        if (context() != null) {
+            context().requestFocus(editor);
+        }
+        return true;
+    }
+
+    /**
+     * Ends inline editing. Explicit custom sort keys remain application-owned.
+     *
+     * @param commit true to store the edited text, false to discard it
+     */
+    public final void finishEdit(boolean commit) {
+        Editor active = editor;
+        if (active == null) {
+            return;
+        }
+        editor = null;
+        remove(active);
+        if (commit && indexOfRow(active.row) >= 0 && active.column < columns.size()) {
+            while (active.row.size() <= active.column) {
+                active.row.add("");
+            }
+            Cell cell = active.row.cell(active.column);
+            if (!cell.text().equals(active.text())) {
+                cell.setText(active.text());
+                invalidateSortCache();
+                valueChanged(cell);
+            }
+        }
+    }
+
+    /**
+     * Formats selected rows in display order for pasting into a spreadsheet.
+     *
+     * @return tab-separated cells and newline-separated rows
+     */
+    public final String selectionText() {
+        StringBuilder text = new StringBuilder();
+        boolean first = true;
+        for (Row row : rowsInDisplayOrder()) {
+            if (selectedRows.contains(row)) {
+                if (!first) {
+                    text.append('\n');
+                }
+                first = false;
+                for (int i = 0; i < columns.size(); i++) {
+                    if (i > 0) {
+                        text.append('\t');
+                    }
+                    Cell cell = row.cell(i);
+                    if (cell != null) {
+                        text.append(cell.text());
+                    }
+                }
+            }
+        }
+        return text.toString();
+    }
+
+    /**
+     * Copies the selection with Ctrl+C or Command+C.
+     *
+     * @param key pressed key
+     * @param modifiers keyboard modifier state
+     * @param repeat whether this is an auto-repeat
+     * @return true if a copy gesture was handled
+     */
+    @Override
+    protected boolean onKeyPressed(Key key, Modifiers modifiers, boolean repeat) {
+        if (key == Key.C && (modifiers.control() || modifiers.superKey()) && !selectedRows.isEmpty()
+                && context() != null && editor == null) {
+            context().setClipboardText(selectionText());
+            return true;
+        }
+        return false;
+    }
+
+    private Rect cellBounds(Row row, int column) {
+        int index = indexOfRow(rowsInDisplayOrder(), row);
+        if (index < 0) {
+            return Rect.EMPTY;
+        }
+        float x = column < frozenColumns ? 0 : -scrollX;
+        for (int i = 0; i < column; i++) {
+            x += displayWidths[i];
+        }
+        float left = column < frozenColumns ? 0 : frozenWidth;
+        return new Rect(x, headerHeight + index * rowHeight - scrollY, displayWidths[column], rowHeight)
+                .intersect(new Rect(left, headerHeight, Math.max(0, viewportWidth - left), viewportHeight));
+    }
+
+    private final class Editor extends InlineEditor {
+        private final Row row;
+        private final int column;
+
+        Editor(Row row, int column) {
+            super(row.cell(column) == null ? "" : row.cell(column).text());
+            this.row = row;
+            this.column = column;
+        }
+
+        @Override
+        void finish(boolean commit) {
+            if (editor == this) {
+                finishEdit(commit);
+            }
+        }
+    }
 
     /**
      * Creates an empty table with fixed header and scrollbars.
@@ -356,6 +560,7 @@ public class Table extends Panel {
      */
     public final void setSelectionMode(SelectionMode selectionMode) {
         this.selectionMode = Objects.requireNonNull(selectionMode, "selectionMode");
+        setFocusable(selectionMode != SelectionMode.NONE);
         if (selectionMode == SelectionMode.NONE) {
             clearSelection();
             return;
@@ -781,7 +986,12 @@ public class Table extends Panel {
         if (index < 0) {
             return false;
         }
+        finishEdit(false);
         columns.remove(index);
+        if (index < frozenColumns) {
+            frozenColumns--;
+        }
+        movingColumn = -1;
         Set<Row> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Row row : rows) {
             if (visited.add(row) && index < row.size()) {
@@ -831,6 +1041,9 @@ public class Table extends Panel {
      * @throws NullPointerException if {@code row} is null
      */
     public final boolean removeRow(Row row) {
+        if (editor != null && editor.row == row) {
+            finishEdit(false);
+        }
         Objects.requireNonNull(row, "row");
         int index = indexOfRow(row);
         if (index < 0) {
@@ -851,6 +1064,7 @@ public class Table extends Panel {
      * Removes every row and resets the vertical scroll position.
      */
     public final void clearRows() {
+        finishEdit(false);
         rows.clear();
         invalidateSortCache();
         scrollY = 0;
@@ -898,6 +1112,14 @@ public class Table extends Panel {
     @Override
     protected void onLayout() {
         computeLayout();
+        if (editor != null) {
+            Rect bounds = cellBounds(editor.row, editor.column);
+            if (bounds.isEmpty()) {
+                finishEdit(true);
+            } else {
+                editor.layout(bounds);
+            }
+        }
         float width = localBounds().width();
         float height = localBounds().height();
         setVisibleIfChanged(verticalBar, verticalBarVisible);
@@ -990,17 +1212,28 @@ public class Table extends Panel {
                             Color background, Color gridColor) {
         renderer.rect(new Rect(0, 0, localBounds().width(), headerHeight), background);
         Rect clip = new Rect(origin.x(), origin.y(), viewportWidth, headerHeight);
-        renderer.withClip(clip, () -> drawHeaderCells(renderer, theme, textColor, gridColor));
+        if (frozenColumns > 0) {
+            renderer.withClip(clip, () -> drawHeaderCells(renderer, theme, textColor, gridColor, true));
+        }
+        renderer.withClip(scrollingClip(clip),
+                () -> drawHeaderCells(renderer, theme, textColor, gridColor, false));
         renderer.rect(new Rect(0, headerHeight - 1, localBounds().width(), 1), gridColor);
     }
 
-    private void drawHeaderCells(RenderManager renderer, Theme theme, Color textColor, Color gridColor) {
+    private Rect scrollingClip(Rect clip) {
+        return frozenColumns == 0 ? clip : new Rect(clip.x() + frozenWidth, clip.y(),
+                Math.max(0, clip.width() - frozenWidth), clip.height());
+    }
+
+    private void drawHeaderCells(RenderManager renderer, Theme theme, Color textColor, Color gridColor,
+                                 boolean frozen) {
         Font font = font();
         ensureSortIcons();
         Texture sortIcon = sortIcon();
         int hoveredHandle = resizeHandleAt(pointerX);
-        float x = -scrollX;
-        for (int index = 0; index < columns.size(); index++) {
+        float x = frozen ? 0 : frozenWidth - scrollX;
+        int end = frozen ? frozenColumns : columns.size();
+        for (int index = frozen ? 0 : frozenColumns; index < end; index++) {
             float width = displayWidths[index];
             if (x + width < 0) {
                 x += width;
@@ -1094,7 +1327,14 @@ public class Table extends Panel {
                         renderer.rect(new Rect(0, y, 2, rowHeight),
                                 theme.primary().withAlpha(0.7f));
                     }
-                    drawRowCells(renderer, row, y, textColor, gridColor);
+                    if (frozenColumns == 0) {
+                        drawRowCells(renderer, row, y, textColor, gridColor, false);
+                    } else {
+                        drawRowCells(renderer, row, y, textColor, gridColor, true);
+                        float top = y;
+                        renderer.withClip(scrollingClip(clip),
+                                () -> drawRowCells(renderer, row, top, textColor, gridColor, false));
+                    }
                 }
                 y += rowHeight;
             }
@@ -1102,10 +1342,11 @@ public class Table extends Panel {
     }
 
     private void drawRowCells(RenderManager renderer, Row row, float y,
-                              Color textColor, Color gridColor) {
+                              Color textColor, Color gridColor, boolean frozen) {
         Font font = font();
-        float x = -scrollX;
-        for (int index = 0; index < columns.size(); index++) {
+        float x = frozen ? 0 : frozenWidth - scrollX;
+        int end = frozen ? frozenColumns : columns.size();
+        for (int index = frozen ? 0 : frozenColumns; index < end; index++) {
             float width = displayWidths[index];
             if (x + width < 0) {
                 x += width;
@@ -1183,6 +1424,10 @@ public class Table extends Panel {
             sum = viewportWidth;
         }
         totalWidth = sum;
+        frozenWidth = 0;
+        for (int i = 0; i < frozenColumns; i++) {
+            frozenWidth += displayWidths[i];
+        }
         maximumScrollX = Math.max(0, totalWidth - viewportWidth);
         scrollX = Math.clamp(scrollX, 0, maximumScrollX);
     }
@@ -1324,6 +1569,7 @@ public class Table extends Panel {
     @Override
     protected boolean onPointerPress(float x, float y, MouseButton button, Modifiers modifiers) {
         suppressClick = false;
+        movingColumn = -1;
         pointerX = x;
         pointerY = y;
         pointerInside = true;
@@ -1339,6 +1585,10 @@ public class Table extends Panel {
             capturePointer(button);
             suppressClick = true;
             return true;
+        }
+        if (columnsMovable && y < headerHeight) {
+            movingColumn = columnAt(x);
+            return movingColumn >= 0;
         }
         if (selectionMode == SelectionMode.NONE || y < headerHeight) {
             return false;
@@ -1396,6 +1646,15 @@ public class Table extends Panel {
             syncScrollbars();
             return true;
         }
+        if (movingColumn >= 0) {
+            int next = columnAt(x);
+            if (next >= 0 && next != movingColumn) {
+                moveColumn(movingColumn, next);
+                movingColumn = next;
+                computeLayout();
+            }
+            return true;
+        }
         if (!selectionDragging) {
             return false;
         }
@@ -1431,6 +1690,7 @@ public class Table extends Panel {
      */
     @Override
     protected void onPointerCaptureCancelled(MouseButton button) {
+        movingColumn = -1;
         if (button == MouseButton.LEFT) {
             resizeColumn = -1;
             selectionDragging = false;
@@ -1448,6 +1708,7 @@ public class Table extends Panel {
      */
     @Override
     protected boolean onPointerRelease(float x, float y, MouseButton button, Modifiers modifiers) {
+        movingColumn = -1;
         if (button == MouseButton.LEFT) {
             resizeColumn = -1;
             selectionDragging = false;
@@ -1481,6 +1742,12 @@ public class Table extends Panel {
      */
     @Override
     protected boolean onDoubleClick(float x, float y, MouseButton button, Modifiers modifiers) {
+        if (editable && button == MouseButton.LEFT && y > headerHeight) {
+            computeLayout();
+            int index = rowIndexAt(y);
+            int column = columnAt(x);
+            return index >= 0 && column >= 0 && editCell(rowsInDisplayOrder().get(index), column);
+        }
         return handleHeaderClick(x, y, button);
     }
 
@@ -1678,8 +1945,10 @@ public class Table extends Panel {
     }
 
     private void notifySelectionChanged() {
+        List<Row> snapshot = List.copyOf(selectedRows);
+        valueChanged(snapshot);
         if (selectionListener != null) {
-            selectionListener.accept(List.copyOf(selectedRows));
+            selectionListener.accept(snapshot);
         }
     }
 
@@ -1701,7 +1970,7 @@ public class Table extends Panel {
     }
 
     private int columnAt(float x) {
-        float position = x + scrollX;
+        float position = x < frozenWidth ? x : x + scrollX;
         if (position < 0) {
             return -1;
         }
@@ -1721,11 +1990,17 @@ public class Table extends Panel {
         if (pointerY < 0 || pointerY > headerHeight) {
             return -1;
         }
-        float edge = -scrollX;
+        float edge = 0;
         int closest = -1;
         float closestDistance = RESIZE_GRIP;
         for (int index = 0; index < displayWidths.length - 1; index++) {
+            if (index == frozenColumns) {
+                edge -= scrollX;
+            }
             edge += displayWidths[index];
+            if (index >= frozenColumns && edge <= frozenWidth) {
+                continue;
+            }
             float distance = Math.abs(x - edge);
             if (edge >= 0 && edge <= viewportWidth && distance <= closestDistance) {
                 closest = index;

@@ -23,6 +23,7 @@ import com.lixui.widget.Widget;
 import com.lixui.widget.image.ImageSource;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -53,6 +54,29 @@ public class TreeView extends Widget {
         private boolean disabled;
         private boolean expanded;
         private float expandedAmount;
+        private Consumer<Node> loader;
+
+        /**
+         * Defers adding children until first expansion. The callback runs synchronously on
+         * the UI thread and can populate further lazy nodes with addChild.
+         *
+         * @param loader one-shot callback, or null to cancel loading
+         */
+        public void setChildLoader(Consumer<Node> loader) {
+            this.loader = loader;
+            if (expanded) {
+                loadChildren();
+            }
+            owner.list.invalidatePaint();
+        }
+
+        private void loadChildren() {
+            if (loader != null) {
+                Consumer<Node> pending = loader;
+                loader = null;
+                pending.accept(this);
+            }
+        }
 
         private Node(TreeView owner, String label) {
             this.owner = owner;
@@ -76,6 +100,7 @@ public class TreeView extends Widget {
          */
         public void setLabel(String label) {
             this.label = Objects.requireNonNull(label, "label");
+            owner.list.invalidatePaint();
         }
 
         /**
@@ -158,10 +183,10 @@ public class TreeView extends Widget {
         /**
          * Reports whether the node has at least one child.
          *
-         * @return true when children are present
+         * @return true when children are present or await loading
          */
         public boolean hasChildren() {
-            return !children.isEmpty();
+            return loader != null || !children.isEmpty();
         }
 
         /**
@@ -227,6 +252,90 @@ public class TreeView extends Widget {
 
     private Consumer<Node> selectionListener;
     private Node selectedNode;
+    private List<Node> selectedNodes = List.of();
+    private InlineEditor editor;
+    private Node editing;
+    private boolean renameEnabled;
+
+    /**
+     * Enables Ctrl toggles and Shift ranges in the tree.
+     *
+     * @param multiple true to allow more than one selected node
+     */
+    public void setMultipleSelection(boolean multiple) {
+        list.setSelectionMode(multiple ? VirtualList.SelectionMode.MULTIPLE : VirtualList.SelectionMode.SINGLE);
+    }
+
+    /**
+     * Returns the enabled nodes in selection order.
+     *
+     * @return immutable selected nodes
+     */
+    public List<Node> selectedNodes() {
+        return selectedNodes;
+    }
+
+    /**
+     * Enables editing labels with F2.
+     *
+     * @param enabled true to allow inline renaming
+     */
+    public void setRenameEnabled(boolean enabled) {
+        renameEnabled = enabled;
+        if (!enabled && editor != null) {
+            editor.finish(false);
+        }
+    }
+
+    /**
+     * Opens a label editor for a visible, enabled node. Enter commits and Escape cancels.
+     *
+     * @param node node to rename
+     * @return true when the field opened
+     */
+    public boolean beginRename(Node node) {
+        if (!renameEnabled || node == null || node.owner != this || !isEnabled() || context() == null) {
+            return false;
+        }
+        int index = indexOf(node);
+        if (index < 0 || !isRowSelectable(index)) {
+            return false;
+        }
+        if (editor != null) {
+            editor.finish(true);
+        }
+        list.scrollToRow(index);
+        editing = node;
+        editor = new InlineEditor(node.label) {
+            @Override
+            void finish(boolean commit) {
+                if (editor == this) {
+                    editor = null;
+                    editing = null;
+                    TreeView.this.remove(this);
+                    if (commit && !text().isBlank()) {
+                        node.setLabel(text());
+                    }
+                }
+            }
+        };
+        add(editor);
+        layoutEditor();
+        editor.selectAll();
+        context().requestFocus(editor);
+        return true;
+    }
+
+    private void layoutEditor() {
+        int index = indexOf(editing);
+        if (index < 0 || !isRowSelectable(index)) {
+            editor.finish(false);
+            return;
+        }
+        Rect bounds = list.rowBounds(index);
+        float left = ROW_PADDING + rows.get(index).depth * indent + ARROW_SIZE + ARROW_GAP;
+        editor.layout(new Rect(left, bounds.y(), Math.max(0, bounds.width() - left), bounds.height()));
+    }
     private boolean syncingSelection;
     private boolean rowsDirty = true;
     private float rowHeight = DEFAULT_ROW_HEIGHT;
@@ -519,6 +628,9 @@ public class TreeView extends Widget {
     protected void onLayout() {
         ensureRows();
         list.layout(new Rect(0, 0, bounds().width(), bounds().height()));
+        if (editor != null) {
+            layoutEditor();
+        }
     }
 
     /**
@@ -577,6 +689,9 @@ public class TreeView extends Widget {
     }
 
     private void setNodeExpanded(Node node, boolean expanded, boolean animate) {
+        if (expanded) {
+            node.loadChildren();
+        }
         if (!node.hasChildren()) {
             return;
         }
@@ -586,12 +701,6 @@ public class TreeView extends Widget {
             return;
         }
         node.expanded = expanded;
-        if (!expanded && selectedNode != null && isDescendant(selectedNode, node)) {
-            int index = indexOf(node);
-            if (index >= 0) {
-                selectVisible(index);
-            }
-        }
         float from = node.expandedAmount;
         if (!animate || expansionDuration <= 0 || context() == null
                 || Math.abs(target - from) < ANIMATION_SNAP) {
@@ -616,6 +725,7 @@ public class TreeView extends Widget {
     // Flattening is deferred so bulk insertion stays linear; the row list rebuilds once on demand.
     private void invalidateRows() {
         rowsDirty = true;
+        invalidateLayout();
     }
 
     private void ensureRows() {
@@ -630,32 +740,27 @@ public class TreeView extends Widget {
 
     private void onStructureChanged(Node fallback) {
         rowsDirty = false;
-        Node before = selectedNode;
-        Node previous = selectedNode;
+        List<Node> before = selectedNodes;
         rows.clear();
         appendRows(roots, 0);
         syncingSelection = true;
         try {
             list.setItemCount(rows.size());
             list.invalidateRowHeights();
-            int index = previous == null ? -1 : indexOf(previous);
-            if (index < 0 && previous != null && fallback != null) {
-                previous = fallback;
-                index = indexOf(fallback);
+            var retained = new LinkedHashSet<Integer>();
+            for (Node node : before) {
+                Node target = fallback != null && !fallback.expanded && isDescendant(node, fallback)
+                        ? fallback : node;
+                int index = indexOf(target);
+                if (index >= 0 && isRowSelectable(index)) {
+                    retained.add(index);
+                }
             }
-            if (index >= 0 && !previous.isDisabled()) {
-                selectedNode = previous;
-                list.setSelectedIndices(List.of(index));
-            } else {
-                selectedNode = null;
-                list.setSelectedIndices(List.of());
-            }
+            list.setSelectedIndices(retained);
         } finally {
             syncingSelection = false;
         }
-        if (selectedNode != before && selectionListener != null) {
-            selectionListener.accept(selectedNode);
-        }
+        onListSelection(list.selectedIndices());
     }
 
     private void appendRows(List<Node> nodes, int depth) {
@@ -699,11 +804,23 @@ public class TreeView extends Widget {
         if (syncingSelection) {
             return;
         }
-        Node next = indices.isEmpty() ? null : rows.get(indices.get(0)).node;
-        if (next == selectedNode) {
+        List<Integer> enabled = indices.stream().filter(this::isRowSelectable).toList();
+        if (enabled.size() != indices.size()) {
+            list.setSelectedIndices(enabled);
             return;
         }
-        selectedNode = next;
+        List<Node> next = enabled.stream().map(index -> rows.get(index).node).toList();
+        if (selectedNodes.equals(next)) {
+            return;
+        }
+        selectedNodes = next;
+        selectedNode = next.isEmpty() ? null : next.getLast();
+        notifySelection();
+    }
+
+    private void notifySelection() {
+        Node next = selectedNode;
+        valueChanged(next);
         if (selectionListener != null) {
             selectionListener.accept(next);
         }
@@ -815,6 +932,7 @@ public class TreeView extends Widget {
     private boolean handleTreeKey(Key key, Modifiers modifiers) {
         Node node = activeNode();
         return switch (key) {
+            case F2 -> beginRename(node);
             case UP -> moveSelection(-1);
             case DOWN -> moveSelection(1);
             case HOME -> moveToEdge(true);

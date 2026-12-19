@@ -6,6 +6,7 @@ import com.lixui.input.Key;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
 import com.lixui.input.event.KeyPressed;
+import com.lixui.input.event.CharTyped;
 import com.lixui.input.event.PointerPressed;
 import com.lixui.input.event.PointerReleased;
 import com.lixui.render.command.ImageCommand;
@@ -27,6 +28,37 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TreeViewTest {
+    @Test
+    void loadsOncePreservesOtherSelectionsAndRenamesWithF2() {
+        try (WidgetManager ui = new WidgetManager(new InputState(), new TestBackend())) {
+            ui.resize(TestViewports.LOGICAL);
+            TreeView tree = new TreeView();
+            tree.setSize(300, 240);
+            tree.setExpansionDuration(0);
+            tree.setMultipleSelection(true);
+            tree.setRenameEnabled(true);
+            TreeView.Node a = tree.addRoot("A");
+            TreeView.Node b = tree.addRoot("B");
+            b.setChildLoader(node -> node.addChild("child"));
+            assertTrue(b.children().isEmpty());
+            b.setExpanded(true);
+            ui.add(tree);
+            ui.layout();
+            tree.select(a);
+            ui.handle(new PointerPressed(80, 68, MouseButton.LEFT, new Modifiers(false, true, false, false)));
+            ui.handle(new PointerReleased(80, 68, MouseButton.LEFT, Modifiers.NONE));
+            assertEquals(List.of(a, b.children().getFirst()), tree.selectedNodes());
+            ui.handle(new KeyPressed(Key.F2, Modifiers.NONE, false));
+            ui.handle(new CharTyped('X'));
+            ui.handle(new KeyPressed(Key.ENTER, Modifiers.NONE, false));
+            b.setExpanded(false);
+            assertEquals(List.of(a, b), tree.selectedNodes());
+            b.setExpanded(true);
+            assertEquals(1, b.children().size());
+            assertEquals("X", b.children().getFirst().label());
+        }
+    }
+
     @Test
     void rejectsInvalidConfigurationAndForeignNodes() {
         TreeView tree = new TreeView();
