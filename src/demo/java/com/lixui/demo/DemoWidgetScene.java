@@ -163,11 +163,11 @@ final class DemoWidgetScene implements AutoCloseable {
     private StressContent stress;
 
     void enableInteractiveStress() {
-        enableStress(null);
+        enableStress(null, 19_000);
     }
 
-    void enableStress(InputState input) {
-        stress = new StressContent(input, outerTabs, toasts);
+    void enableStress(InputState input, int widgets) {
+        stress = new StressContent(input, outerTabs, toasts, widgets);
         background.add(stress);
     }
 
@@ -2307,7 +2307,10 @@ final class DemoWidgetScene implements AutoCloseable {
         lastDeltaSeconds = deltaSeconds;
         manager.update(deltaSeconds);
         statsPanel.setFps(fps);
-        statsPanel.setVisibleWidgets(countVisibleWidgets());
+        // Traversing every retained row defeats virtualization. Refresh both counters together.
+        if (fpsFrames == 0 || manager.frame().frameIndex() == 1) {
+            statsPanel.setVisibleWidgets(countVisibleWidgets());
+        }
     }
 
     /**

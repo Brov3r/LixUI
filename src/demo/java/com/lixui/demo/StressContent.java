@@ -41,10 +41,10 @@ final class StressContent extends Widget {
     private final InputState input;
     private final ToastManager toasts;
     private final List<Runnable> pages = new ArrayList<>();
-    private final DemoScrollPage text = scrolling(BenchmarkScenario.TEXT);
-    private final DemoScrollPage controls = scrolling(BenchmarkScenario.CONTROLS);
-    private final DemoScrollPage mixed = scrolling(BenchmarkScenario.MIXED);
-    private final DemoScrollPage graphics = scrolling(BenchmarkScenario.GRAPHICS);
+    private final DemoScrollPage text;
+    private final DemoScrollPage controls;
+    private final DemoScrollPage mixed;
+    private final DemoScrollPage graphics;
     private final BenchmarkDataContent data = new BenchmarkDataContent(10_000);
     private final InputCode code = new InputCode("    int n = 123; // stress\n".repeat(1024));
     private final ModalDialog dialog = new ModalDialog();
@@ -54,9 +54,15 @@ final class StressContent extends Widget {
     private int tick;
     private double nextAnimation;
 
-    StressContent(InputState input, TabPanel tabs, ToastManager toasts) {
+    StressContent(InputState input, TabPanel tabs, ToastManager toasts, int widgets) {
         this.input = input;
         this.toasts = toasts;
+        int controlCount = widgets * 5 / 19;
+        int smallCount = widgets * 2 / 19;
+        text = scrolling(BenchmarkScenario.TEXT, widgets - controlCount - 2 * smallCount);
+        controls = scrolling(BenchmarkScenario.CONTROLS, controlCount);
+        mixed = scrolling(BenchmarkScenario.MIXED, smallCount);
+        graphics = scrolling(BenchmarkScenario.GRAPHICS, smallCount);
         for (TabPanel.Tab tab : tabs.tabs()) {
             if (tab.content() instanceof TabPanel group) {
                 for (TabPanel.Tab page : group.tabs()) {
@@ -82,8 +88,8 @@ final class StressContent extends Widget {
         add(text).add(controls).add(mixed).add(graphics).add(data).add(code);
     }
 
-    private static DemoScrollPage scrolling(BenchmarkScenario scenario) {
-        Widget content = scenario.create(scenario.maximumCount());
+    private static DemoScrollPage scrolling(BenchmarkScenario scenario, int count) {
+        Widget content = scenario.createStress(count);
         content.setVirtualized(true);
         if (content instanceof Box box) {
             box.setIndexedHitTesting(true);

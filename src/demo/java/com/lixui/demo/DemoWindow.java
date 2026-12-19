@@ -19,6 +19,10 @@ final class DemoWindow implements AutoCloseable {
     private boolean closed;
 
     DemoWindow(String title, int clientApi, DemoPlacement placement) {
+        this(title, clientApi, placement, 0, 0);
+    }
+
+    DemoWindow(String title, int clientApi, DemoPlacement placement, int width, int height) {
         errorCallback = GLFWErrorCallback.create((error, description) -> LOGGER.error(
                 "GLFW error 0x{}: {}",
                 Integer.toHexString(error),
@@ -32,6 +36,12 @@ final class DemoWindow implements AutoCloseable {
             GLFW.glfwDefaultWindowHints();
             GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
             GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, clientApi);
+            if (width > 0) {
+                // Decorated windows can be clamped to the desktop work area on Windows.
+                GLFW.glfwWindowHint(GLFW.GLFW_DECORATED, GLFW.GLFW_FALSE);
+                GLFW.glfwWindowHint(GLFW.GLFW_RESIZABLE, GLFW.GLFW_FALSE);
+                bounds = new WindowBounds(0, 0, width, height);
+            }
             if (clientApi == GLFW.GLFW_OPENGL_API) {
                 // The layer backend and its shaders target OpenGL 3.3 Core; macOS has no 4.x beyond 4.1.
                 GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR, 3);

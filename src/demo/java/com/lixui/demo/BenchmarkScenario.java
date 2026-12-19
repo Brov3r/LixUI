@@ -112,6 +112,10 @@ enum BenchmarkScenario {
             throw new IllegalArgumentException("Stress count must be between 0 and "
                     + maximumCount + ".");
         }
+        return createStress(count);
+    }
+
+    Widget createStress(int count) {
         return switch (this) {
             case TEXT -> createText(count);
             case CONTROLS -> createControls(count);

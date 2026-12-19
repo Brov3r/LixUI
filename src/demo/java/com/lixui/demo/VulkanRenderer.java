@@ -239,8 +239,16 @@ final class VulkanRenderer implements AutoCloseable {
             int index = imageIndex.get(0);
             backend.selectFrameSlot(slot);
             scene.resize(new Viewport(framebufferWidth, framebufferHeight, logicalWidth, logicalHeight));
+            start = sample < 0 ? 0 : System.nanoTime();
             scene.update(deltaSeconds);
+            if (sample >= 0) {
+                timings.updated(System.nanoTime() - start);
+                start = System.nanoTime();
+            }
             recordCommandBuffer(commandBuffers[slot], framebuffers[index]);
+            if (sample >= 0) {
+                timings.rendered(System.nanoTime() - start);
+            }
 
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                     .sType$Default()

@@ -13,21 +13,40 @@ final class FrameTimings {
     private final long[] wait;
     private final long[] acquire;
     private final long[] present;
+    private final long[] update;
+    private final long[] render;
     private int index = -1;
+    private final StressFrame event = new StressFrame();
+    private boolean pipelined;
 
     FrameTimings(int frames) {
         gpu = new long[frames];
         wait = new long[frames];
         acquire = new long[frames];
         present = new long[frames];
+        update = new long[frames];
+        render = new long[frames];
     }
 
     int frames() {
         return gpu.length;
     }
 
+    void setPipelined(boolean enabled) {
+        pipelined = enabled;
+    }
+
     void begin(int frame) {
         index = frame;
+        if (frame >= 0 && event.isEnabled()) {
+            event.begin();
+        }
+    }
+
+    void end() {
+        if (event.isEnabled()) {
+            event.finish(index, wait[index], acquire[index], present[index]);
+        }
     }
 
     int index() {
@@ -50,9 +69,19 @@ final class FrameTimings {
         present[index] = nanos;
     }
 
+    void updated(long nanos) {
+        update[index] = nanos;
+    }
+
+    void rendered(long nanos) {
+        render[index] = nanos;
+    }
+
     void report(boolean vulkan, int slowest) {
+        log("update", update, slowest);
+        log("layout + render", render, slowest);
         log("GPU", gpu, slowest);
-        log(vulkan ? "previous fence" : "glFinish", wait, slowest);
+        log(vulkan ? "slot fence" : pipelined ? "query readback" : "glFinish", wait, slowest);
         if (vulkan) {
             log("acquire", acquire, slowest);
         }
