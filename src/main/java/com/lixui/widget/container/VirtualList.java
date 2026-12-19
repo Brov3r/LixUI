@@ -90,7 +90,7 @@ public class VirtualList extends Panel {
     private double[] prefix;
     private boolean metricsDirty = true;
     private double contentHeight;
-    private float scrollY;
+    private double scrollY;
     private int activeIndex = -1;
     private int anchorIndex = -1;
     private int hoveredIndex = -1;
@@ -104,7 +104,7 @@ public class VirtualList extends Panel {
     public VirtualList() {
         setClipToBounds(true);
         setFocusable(true);
-        verticalBar.setValueListener(value -> setScrollY(value * maxScrollY()));
+        verticalBar.setValueListener(value -> scrollTo(value * scrollLimit()));
         setVisibleIfChanged(verticalBar, false);
         add(verticalBar);
     }
@@ -342,19 +342,19 @@ public class VirtualList extends Panel {
                 }
             }
         }
-        applySelection(next);
         anchorIndex = next.isEmpty() ? -1 : next.iterator().next();
         if (!next.contains(activeIndex)) {
             activeIndex = anchorIndex;
         }
+        applySelection(next);
     }
 
     /**
      * Clears the selection and the anchor used by Shift selection.
      */
     public final void clearSelection() {
-        applySelection(new LinkedHashSet<>());
         anchorIndex = -1;
+        applySelection(new LinkedHashSet<>());
     }
 
     /**
@@ -381,7 +381,7 @@ public class VirtualList extends Panel {
      * @return the offset in logical UI units
      */
     public final float scrollY() {
-        return scrollY;
+        return toFloat(scrollY);
     }
 
     /**
@@ -394,7 +394,12 @@ public class VirtualList extends Panel {
         if (!Float.isFinite(scrollY)) {
             throw new IllegalArgumentException("Scroll offset must be finite.");
         }
-        this.scrollY = Math.clamp(scrollY, 0, maxScrollY());
+        double limit = scrollLimit();
+        scrollTo(scrollY >= toFloat(limit) ? limit : scrollY);
+    }
+
+    private void scrollTo(double offset) {
+        scrollY = Math.clamp(offset, 0, scrollLimit());
         syncScrollbar();
         updateHoveredIndex();
     }
@@ -406,7 +411,10 @@ public class VirtualList extends Panel {
      * @throws IllegalArgumentException if the resulting offset is not finite
      */
     public final void scrollBy(float deltaY) {
-        setScrollY(scrollY + deltaY);
+        if (!Float.isFinite(deltaY)) {
+            throw new IllegalArgumentException("Scroll delta must be finite.");
+        }
+        scrollTo(scrollY + deltaY);
     }
 
     /**
@@ -415,8 +423,12 @@ public class VirtualList extends Panel {
      * @return the maximum offset in logical UI units
      */
     public final float maxScrollY() {
+        return toFloat(scrollLimit());
+    }
+
+    private double scrollLimit() {
         ensureMetrics();
-        return toFloat(Math.max(0, contentHeight - localBounds().height()));
+        return Math.max(0, contentHeight - localBounds().height());
     }
 
     /**
@@ -434,9 +446,9 @@ public class VirtualList extends Panel {
         double bottom = rowBottom(index);
         float height = localBounds().height();
         if (top < scrollY) {
-            setScrollY((float) top);
+            scrollTo(top);
         } else if (bottom > scrollY + height) {
-            setScrollY((float) (bottom - height));
+            scrollTo(bottom - height);
         }
     }
 
@@ -453,7 +465,7 @@ public class VirtualList extends Panel {
         if (itemCount == 0 || localY < 0 || localY >= localBounds().height()) {
             return -1;
         }
-        double position = (double) scrollY + localY;
+        double position = scrollY + localY;
         if (position < 0 || position >= contentHeight) {
             return -1;
         }
@@ -478,7 +490,7 @@ public class VirtualList extends Panel {
     @Override
     protected void onLayout() {
         ensureMetrics();
-        scrollY = Math.clamp(scrollY, 0, maxScrollY());
+        scrollY = Math.clamp(scrollY, 0, scrollLimit());
         float width = localBounds().width();
         float height = localBounds().height();
         boolean barVisible = maxScrollY() > 0;
@@ -609,19 +621,14 @@ public class VirtualList extends Panel {
         switch (selectionMode) {
             case NONE -> {
             }
-            case SINGLE -> {
-                selectOnly(index);
-                anchorIndex = index;
-            }
+            case SINGLE -> selectOnly(index);
             case MULTIPLE -> {
                 if (modifiers.control()) {
                     toggle(index);
-                    anchorIndex = index;
                 } else if (modifiers.shift()) {
                     extendTo(index);
                 } else {
                     selectOnly(index);
-                    anchorIndex = index;
                 }
             }
             default -> {
@@ -663,15 +670,15 @@ public class VirtualList extends Panel {
      */
     @Override
     protected boolean onPointerScroll(float x, float y, float deltaX, float deltaY) {
-        float maximum = maxScrollY();
+        double maximum = scrollLimit();
         if (maximum <= 0 || deltaY == 0) {
             return false;
         }
-        float next = Math.clamp(scrollY - deltaY * WHEEL_STEP, 0, maximum);
+        double next = Math.clamp(scrollY - deltaY * WHEEL_STEP, 0, maximum);
         if (next == scrollY) {
             return false;
         }
-        setScrollY(next);
+        scrollTo(next);
         return true;
     }
 
@@ -757,7 +764,7 @@ public class VirtualList extends Panel {
         if (itemCount == 0) {
             return -1;
         }
-        float position = scrollY + Math.max(0, localBounds().height() - 0.001f);
+        double position = Math.nextDown(scrollY + localBounds().height());
         return Math.clamp(indexAt(position), 0, itemCount - 1);
     }
 
@@ -769,7 +776,7 @@ public class VirtualList extends Panel {
         if (activeIndex < 0) {
             next = delta > 0 ? firstVisibleIndex() : lastVisibleIndex();
         } else {
-            next = Math.clamp(activeIndex + delta, 0, itemCount - 1);
+            next = Math.clamp((long) activeIndex + delta, 0, itemCount - 1);
         }
         return activate(next, modifiers);
     }
@@ -794,18 +801,16 @@ public class VirtualList extends Panel {
 
     private boolean activate(int index, Modifiers modifiers) {
         activeIndex = index;
+        scrollToRow(index);
         if (selectionMode == SelectionMode.SINGLE) {
             selectOnly(index);
-            anchorIndex = index;
         } else if (selectionMode == SelectionMode.MULTIPLE) {
             if (modifiers.shift()) {
                 extendTo(index);
             } else {
                 selectOnly(index);
-                anchorIndex = index;
             }
         }
-        scrollToRow(index);
         return true;
     }
 
@@ -817,18 +822,19 @@ public class VirtualList extends Panel {
             selectOnly(activeIndex);
         } else {
             toggle(activeIndex);
-            anchorIndex = activeIndex;
         }
         return true;
     }
 
     private void selectOnly(int index) {
+        anchorIndex = index;
         LinkedHashSet<Integer> next = new LinkedHashSet<>();
         next.add(index);
         applySelection(next);
     }
 
     private void toggle(int index) {
+        anchorIndex = index;
         LinkedHashSet<Integer> next = new LinkedHashSet<>(selected);
         if (!next.remove(index)) {
             next.add(index);
@@ -846,8 +852,8 @@ public class VirtualList extends Panel {
         for (int current = from; current <= to; current++) {
             next.add(current);
         }
-        applySelection(next);
         activeIndex = index;
+        applySelection(next);
     }
 
     private void applySelection(LinkedHashSet<Integer> next) {
@@ -867,8 +873,8 @@ public class VirtualList extends Panel {
     }
 
     private void syncScrollbar() {
-        float maximum = maxScrollY();
-        verticalBar.setValue(maximum > 0 ? scrollY / maximum : 0);
+        double maximum = scrollLimit();
+        verticalBar.setValue(maximum > 0 ? (float) (scrollY / maximum) : 0);
     }
 
     private float rowWidth() {

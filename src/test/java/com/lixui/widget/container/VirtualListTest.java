@@ -28,6 +28,33 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VirtualListTest {
     @Test
+    void preservesSmallOffsetsNearTheLastRowOfALargeList() {
+        VirtualList list = list(100_000_000, 28, 300, 100);
+        list.scrollToRow(99_999_999);
+        list.layout(list.bounds());
+        assertEquals(99_999_999, list.rowAt(99));
+        list.scrollBy(-28);
+        assertEquals(99_999_998, list.rowAt(99));
+        list.setScrollY(list.maxScrollY());
+        assertEquals(99_999_999, list.rowAt(99));
+    }
+
+    @Test
+    void keyboardSelectionListenerCanClearTheList() {
+        VirtualList list = list(10, 28, 300, 100);
+        list.setSelectionMode(VirtualList.SelectionMode.SINGLE);
+        list.setSelectionListener(items -> list.setItemCount(0));
+        try (WidgetManager manager = manager()) {
+            manager.add(list);
+            manager.focus(list);
+            manager.handle(new KeyPressed(Key.END, Modifiers.NONE, false));
+            assertEquals(-1, list.activeIndex());
+            assertEquals(0, list.scrollY());
+            assertTrue(list.selectedIndices().isEmpty());
+        }
+    }
+
+    @Test
     void rejectsInvalidConfiguration() {
         VirtualList list = new VirtualList();
 
