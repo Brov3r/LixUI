@@ -1,8 +1,12 @@
 package com.lixui.glfw;
 
 import com.lixui.platform.Cursor;
+import com.lixui.platform.CustomCursor;
 import com.lixui.platform.UiPlatform;
+import com.lixui.render.ImageData;
 import org.lwjgl.glfw.GLFW;
+import org.lwjgl.glfw.GLFWImage;
+import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
@@ -19,6 +23,8 @@ import java.util.Objects;
 public final class GlfwPlatform implements UiPlatform, AutoCloseable {
     private final long window;
     private final Map<Cursor, Long> cursors = new EnumMap<>(Cursor.class);
+    private CustomCursor custom;
+    private long customHandle;
     private boolean closed;
 
     private GlfwPlatform(long window) {
@@ -57,12 +63,16 @@ public final class GlfwPlatform implements UiPlatform, AutoCloseable {
      *
      * @param text text to copy
      * @throws NullPointerException if {@code text} is null
+     * @throws IllegalArgumentException if the text contains an embedded NUL
      * @throws IllegalStateException if this adapter is closed
      */
     @Override
     public void setClipboardText(String text) {
         ensureOpen();
         String value = Objects.requireNonNull(text, "text");
+        if (value.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("GLFW clipboard strings cannot contain NUL.");
+        }
         // The high-level binding encodes the string on the thread-local memory stack, whose default
         // size is too small for large selections. Encode on the heap instead.
         ByteBuffer encoded = MemoryUtil.memUTF8(value);
@@ -83,11 +93,48 @@ public final class GlfwPlatform implements UiPlatform, AutoCloseable {
     @Override
     public void setCursor(Cursor cursor) {
         ensureOpen();
-        GLFW.glfwSetCursor(window, handle(Objects.requireNonNull(cursor, "cursor")));
+        Objects.requireNonNull(cursor, "cursor");
+        GLFW.glfwSetCursor(window, cursor == Cursor.DEFAULT ? MemoryUtil.NULL : handle(cursor));
     }
 
     /**
-     * Restores the default cursor and releases every standard cursor created by this adapter.
+     * Installs a native image cursor and retains only the last custom handle for reuse.
+     *
+     * @param cursor image and hotspot in physical pixels
+     * @throws NullPointerException if the cursor is null
+     * @throws IllegalStateException if the adapter is closed or GLFW rejects the image
+     */
+    @Override
+    public void setCustomCursor(CustomCursor cursor) {
+        ensureOpen();
+        Objects.requireNonNull(cursor, "cursor");
+        if (custom != cursor) {
+            ImageData image = cursor.image();
+            ByteBuffer pixels = MemoryUtil.memAlloc(image.pixels().length);
+            long created;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                pixels.put(image.pixels()).flip();
+                GLFWImage nativeImage = GLFWImage.malloc(stack).set(image.width(), image.height(), pixels);
+                created = GLFW.glfwCreateCursor(nativeImage, cursor.hotspotX(), cursor.hotspotY());
+            } finally {
+                MemoryUtil.memFree(pixels);
+            }
+            if (created == MemoryUtil.NULL) {
+                throw new IllegalStateException("GLFW could not create the cursor.");
+            }
+            GLFW.glfwSetCursor(window, created);
+            if (customHandle != MemoryUtil.NULL) {
+                GLFW.glfwDestroyCursor(customHandle);
+            }
+            customHandle = created;
+            custom = cursor;
+            return;
+        }
+        GLFW.glfwSetCursor(window, customHandle);
+    }
+
+    /**
+     * Restores the default cursor and releases all standard and custom cursor handles.
      */
     @Override
     public void close() {
@@ -96,6 +143,11 @@ public final class GlfwPlatform implements UiPlatform, AutoCloseable {
         }
         closed = true;
         GLFW.glfwSetCursor(window, MemoryUtil.NULL);
+        if (customHandle != MemoryUtil.NULL) {
+            GLFW.glfwDestroyCursor(customHandle);
+        }
+        customHandle = MemoryUtil.NULL;
+        custom = null;
         for (long cursor : cursors.values()) {
             if (cursor != MemoryUtil.NULL) {
                 GLFW.glfwDestroyCursor(cursor);

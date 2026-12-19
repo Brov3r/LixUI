@@ -75,6 +75,17 @@ public interface UiPlatform {
     void setCursor(Cursor cursor);
 
     /**
+     * Selects a custom pointer image. Adapters without image support use the default pointer.
+     *
+     * @param cursor cursor image and hotspot
+     * @throws NullPointerException if the cursor is null
+     */
+    default void setCustomCursor(CustomCursor cursor) {
+        Objects.requireNonNull(cursor, "cursor");
+        setCursor(Cursor.DEFAULT);
+    }
+
+    /**
      * Opens a URI in the platform's default handler, usually a web browser.
      * The default implementation uses the JVM desktop integration. Hosts can override it to route
      * links through their own launcher.
@@ -88,6 +99,9 @@ public interface UiPlatform {
     default void openUri(String uri) {
         Objects.requireNonNull(uri, "uri");
         URI target = URI.create(uri);
+        if (!target.isAbsolute()) {
+            throw new IllegalArgumentException("Expected an absolute URI.");
+        }
         if (!Desktop.isDesktopSupported()) {
             throw new UnsupportedOperationException("Opening URIs is not supported on this platform.");
         }

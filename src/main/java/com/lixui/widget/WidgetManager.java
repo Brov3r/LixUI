@@ -1425,19 +1425,23 @@ public final class WidgetManager implements AutoCloseable {
         lastClickTime = Double.NEGATIVE_INFINITY;
     }
 
-    private void refreshCursor() {
+    void refreshCursor() {
         if (closed) {
             return;
         }
         Cursor cursor = Cursor.DEFAULT;
         for (Widget widget = hovered; widget != null; widget = widget.parent()) {
+            if (widget.customCursor() != null) {
+                context.selectCursor(Cursor.DEFAULT, widget.customCursor());
+                return;
+            }
             Cursor candidate = widget.cursor();
             if (candidate != null && candidate != Cursor.DEFAULT) {
                 cursor = candidate;
                 break;
             }
         }
-        context.setCursor(cursor);
+        context.selectCursor(cursor, null);
     }
 
     private void clearPressedIfUncaptured(Widget widget) {

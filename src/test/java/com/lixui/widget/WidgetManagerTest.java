@@ -19,8 +19,10 @@ import com.lixui.input.event.PointerExited;
 import com.lixui.input.event.PointerPressed;
 import com.lixui.input.event.PointerReleased;
 import com.lixui.platform.Cursor;
+import com.lixui.platform.CustomCursor;
 import com.lixui.platform.UiPlatform;
 import com.lixui.render.Antialiasing;
+import com.lixui.render.ImageData;
 import com.lixui.render.RenderManager;
 import com.lixui.render.Viewport;
 import com.lixui.theme.Theme;
@@ -400,6 +402,37 @@ class WidgetManagerTest {
         root.setFocusable(false);
 
         assertNull(manager.focused());
+    }
+
+    @Test
+    void restoresInheritedAndDefaultCursorImagesWithoutRedundantPlatformWrites() {
+        RecordingPlatform platform = new RecordingPlatform();
+        ImageData image = new ImageData(2, 1, new byte[8]);
+        CustomCursor fallback = new CustomCursor(image, 0, 0);
+        CustomCursor custom = new CustomCursor(image, 1, 0);
+        try (WidgetManager manager = new WidgetManager(new InputState(), new TestBackend(), platform)) {
+            manager.context().setDefaultCursor(fallback);
+            CursorProbe parent = new CursorProbe();
+            Probe child = new Probe("child", new ArrayList<>());
+            parent.setBounds(ROOT_BOUNDS);
+            child.setBounds(CHILD_BOUNDS);
+            parent.add(child);
+            manager.add(parent);
+            manager.handle(new PointerMoved(60, 60));
+            assertEquals(Cursor.POINTER, platform.cursor);
+            parent.setCustomCursor(custom);
+            manager.handle(new PointerMoved(70, 70));
+            assertSame(custom, platform.custom);
+            assertEquals(2, platform.customWrites);
+            child.setCustomCursor(fallback);
+            assertSame(fallback, platform.custom);
+            child.setCustomCursor(null);
+            assertSame(custom, platform.custom);
+            manager.handle(new PointerMoved(300, 300));
+            assertSame(fallback, platform.custom);
+        }
+        assertNull(platform.custom);
+        assertEquals(Cursor.DEFAULT, platform.cursor);
     }
 
     @Test
@@ -1750,6 +1783,14 @@ class WidgetManagerTest {
 
     private static final class RecordingPlatform implements UiPlatform {
         private Cursor cursor = Cursor.DEFAULT;
+        private CustomCursor custom;
+        private int customWrites;
+
+        @Override
+        public void setCustomCursor(CustomCursor cursor) {
+            custom = cursor;
+            customWrites++;
+        }
 
         @Override
         public String clipboardText() {
@@ -1762,6 +1803,7 @@ class WidgetManagerTest {
 
         @Override
         public void setCursor(Cursor cursor) {
+            custom = null;
             this.cursor = cursor;
         }
     }

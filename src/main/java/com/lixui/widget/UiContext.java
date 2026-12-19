@@ -8,6 +8,7 @@ import com.lixui.geometry.Size;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
 import com.lixui.platform.Cursor;
+import com.lixui.platform.CustomCursor;
 import com.lixui.platform.UiPlatform;
 import com.lixui.render.ImageData;
 import com.lixui.render.RenderManager;
@@ -65,6 +66,8 @@ public final class UiContext implements AutoCloseable {
     private Theme theme = Theme.dark();
     private Font defaultFont;
     private Cursor cursor = Cursor.DEFAULT;
+    private CustomCursor customCursor;
+    private CustomCursor defaultCursor;
     private boolean closed;
     private boolean iconSmoothing = true;
 
@@ -135,7 +138,7 @@ public final class UiContext implements AutoCloseable {
     /**
      * Returns the current pointer cursor requested by the UI.
      *
-     * @return the active cursor shape
+     * @return the active standard shape, or {@link Cursor#DEFAULT} while a custom image is active
      */
     public Cursor cursor() {
         return cursor;
@@ -256,11 +259,56 @@ public final class UiContext implements AutoCloseable {
     public void setCursor(Cursor cursor) {
         ensureOpen();
         Objects.requireNonNull(cursor, "cursor");
-        if (this.cursor == cursor) {
+        if (this.cursor == cursor && customCursor == null) {
             return;
         }
         platform.setCursor(cursor);
         this.cursor = cursor;
+        customCursor = null;
+    }
+
+    /**
+     * Sets the pointer used when no hovered widget requests a specific cursor.
+     *
+     * @param cursor custom default image, or null for the system pointer
+     * @throws IllegalStateException if this context is closed
+     */
+    public void setDefaultCursor(CustomCursor cursor) {
+        ensureOpen();
+        defaultCursor = cursor;
+        if (manager == null) {
+            selectCursor(Cursor.DEFAULT, null);
+        } else {
+            refreshCursor();
+        }
+    }
+
+    /**
+     * Returns the active custom image requested from the platform.
+     *
+     * @return the selected image, or null for a standard cursor
+     */
+    public CustomCursor customCursor() {
+        return customCursor;
+    }
+
+    void refreshCursor() {
+        if (manager != null) {
+            manager.refreshCursor();
+        }
+    }
+
+    void selectCursor(Cursor shape, CustomCursor image) {
+        if (image == null && shape == Cursor.DEFAULT) {
+            image = defaultCursor;
+        }
+        if (image == null) {
+            setCursor(shape);
+        } else if (customCursor != image) {
+            platform.setCustomCursor(image);
+            cursor = Cursor.DEFAULT;
+            customCursor = image;
+        }
     }
 
     /**
@@ -740,6 +788,7 @@ public final class UiContext implements AutoCloseable {
             failure = exception;
         }
         try {
+            defaultCursor = null;
             setCursor(Cursor.DEFAULT);
         } catch (RuntimeException | Error exception) {
             failure = Widget.recordFailure(failure, exception);

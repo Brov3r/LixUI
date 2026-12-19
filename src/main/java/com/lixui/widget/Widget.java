@@ -8,6 +8,7 @@ import com.lixui.input.Key;
 import com.lixui.input.Modifiers;
 import com.lixui.input.MouseButton;
 import com.lixui.platform.Cursor;
+import com.lixui.platform.CustomCursor;
 import com.lixui.render.RenderManager;
 import com.lixui.text.Font;
 import com.lixui.theme.WidgetState;
@@ -55,6 +56,7 @@ public abstract class Widget {
     private boolean focusOutlineEnabled = true;
     private boolean autoSize;
     private boolean fillViewport;
+    private CustomCursor customCursor;
     private float grow;
     private Widget tooltip;
     private TooltipSettings tooltipSettings;
@@ -850,6 +852,27 @@ public abstract class Widget {
      */
     public Cursor cursor() {
         return Cursor.DEFAULT;
+    }
+
+    /**
+     * Assigns an image that takes precedence over this widget's standard cursor on hover.
+     *
+     * @param cursor custom image, or null to restore the usual cursor
+     */
+    public final void setCustomCursor(CustomCursor cursor) {
+        customCursor = cursor;
+        if (context != null) {
+            context.refreshCursor();
+        }
+    }
+
+    /**
+     * Returns the image assigned directly to this widget.
+     *
+     * @return the cursor override, or null for standard behavior
+     */
+    public final CustomCursor customCursor() {
+        return customCursor;
     }
 
     /**
