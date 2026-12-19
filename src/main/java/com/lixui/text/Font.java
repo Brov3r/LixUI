@@ -12,7 +12,6 @@ import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -32,6 +31,7 @@ public final class Font {
     private static final int MAX_ATLAS_SIZE = 8192;
     private static final int MAX_KERNING_CODEPOINTS = 512;
     private static final int MAX_LAYOUT_CACHE_ENTRIES = 256;
+    private static final int MAX_LAYOUT_CHARACTERS = 262_144;
     private static final float ITALIC_SLANT = 0.21f;
     private static final int[] DEFAULT_CODEPOINTS = buildDefaultCodepoints();
 
@@ -44,10 +44,12 @@ public final class Font {
     private final FontStyle style;
     private final Map<Integer, Glyph> glyphs;
     private final Map<Long, Float> kerning;
-    private final Map<LayoutKey, List<TextGlyph>> layoutCache =
+    // Dense Latin and Cyrillic ranges avoid hash probes for the default character set.
+    private final Glyph[] commonGlyphs = new Glyph[0x500];
+    private final float[][] asciiKerning = new float[128][];
+    private final LinkedHashMap<TextLayoutKey, TextLayout> textLayoutCache =
             new LinkedHashMap<>(16, 0.75f, true);
-    private final Map<TextLayoutKey, TextLayout> textLayoutCache =
-            new LinkedHashMap<>(16, 0.75f, true);
+    private long cachedCharacters;
 
     Font(ImageData atlas, float pixelSize, float ascent, float descent, float lineHeight,
             float letterSpacing, FontStyle style, Map<Integer, Glyph> glyphs,
@@ -75,6 +77,21 @@ public final class Font {
         this.letterSpacing = letterSpacing;
         this.glyphs = Map.copyOf(glyphs);
         this.kerning = Map.copyOf(kerning);
+        this.glyphs.forEach((codepoint, glyph) -> {
+            if (codepoint >= 0 && codepoint < commonGlyphs.length) {
+                commonGlyphs[codepoint] = glyph;
+            }
+        });
+        this.kerning.forEach((pair, amount) -> {
+            int first = (int) (pair >>> 32);
+            int second = pair.intValue();
+            if ((first | second) >= 0 && (first | second) < asciiKerning.length) {
+                if (asciiKerning[first] == null) {
+                    asciiKerning[first] = new float[asciiKerning.length];
+                }
+                asciiKerning[first][second] = amount;
+            }
+        });
     }
 
     /**
@@ -411,7 +428,8 @@ public final class Font {
      * @return the glyph, or null when the code point is not baked or the font has no such glyph
      */
     public Glyph glyph(int codepoint) {
-        return glyphs.get(codepoint);
+        return codepoint >= 0 && codepoint < commonGlyphs.length
+                ? commonGlyphs[codepoint] : glyphs.get(codepoint);
     }
 
     /**
@@ -421,7 +439,7 @@ public final class Font {
      * @return the advance in logical UI units, or zero when the glyph is not baked
      */
     public float advance(int codepoint) {
-        Glyph glyph = glyphs.get(codepoint);
+        Glyph glyph = glyph(codepoint);
         return glyph == null ? 0 : glyph.advance();
     }
 
@@ -433,6 +451,10 @@ public final class Font {
      * @return the horizontal adjustment in logical UI units, or zero when no pair is baked
      */
     public float kerning(int first, int second) {
+        if ((first | second) >= 0 && (first | second) < asciiKerning.length) {
+            float[] row = asciiKerning[first];
+            return row == null ? 0 : row[second];
+        }
         Float value = kerning.get(pairKey(first, second));
         return value == null ? 0 : value;
     }
@@ -501,42 +523,7 @@ public final class Font {
         Objects.requireNonNull(text, "text");
         Objects.requireNonNull(horizontal, "horizontal");
         Objects.requireNonNull(vertical, "vertical");
-        LayoutKey key = new LayoutKey(text, horizontal, vertical);
-        synchronized (layoutCache) {
-            List<TextGlyph> cached = layoutCache.get(key);
-            if (cached != null) {
-                return cached;
-            }
-        }
-        List<TextGlyph> computed = List.copyOf(layoutAt(text, horizontal, vertical));
-        synchronized (layoutCache) {
-            layoutCache.put(key, computed);
-            if (layoutCache.size() > MAX_LAYOUT_CACHE_ENTRIES) {
-                Iterator<Map.Entry<LayoutKey, List<TextGlyph>>> iterator =
-                        layoutCache.entrySet().iterator();
-                if (iterator.hasNext()) {
-                    iterator.next();
-                    iterator.remove();
-                }
-            }
-        }
-        return computed;
-    }
-
-    private List<TextGlyph> layoutAt(String text, HorizontalAlignment horizontal,
-                                     VerticalAlignment vertical) {
-        String[] lines = text.split("\n", -1);
-        float[] widths = new float[lines.length];
-        for (int index = 0; index < lines.length; index++) {
-            widths[index] = walk(lines[index], 0, 0, null).width();
-        }
-        float top = alignedTop(0, lines.length * lineHeight, vertical);
-        List<TextGlyph> quads = new ArrayList<>();
-        for (int index = 0; index < lines.length; index++) {
-            float lineX = alignedX(0, widths[index], horizontal);
-            walk(lines[index], lineX, top + index * lineHeight, quads);
-        }
-        return quads;
+        return layoutBlockRelative(text, TextStyle.of(horizontal, vertical)).glyphs();
     }
 
     /**
@@ -549,7 +536,21 @@ public final class Font {
      */
     public Size measure(String text) {
         Objects.requireNonNull(text, "text");
-        return walk(text, 0, 0, null);
+        LinePen pen = new LinePen();
+        float maxWidth = 0;
+        int lines = 1;
+        for (int index = 0; index < text.length(); ) {
+            int codepoint = text.codePointAt(index);
+            index += Character.charCount(codepoint);
+            if (codepoint == '\n') {
+                maxWidth = Math.max(maxWidth, pen.x);
+                pen = new LinePen();
+                lines++;
+            } else {
+                pen.advance(codepoint, 0);
+            }
+        }
+        return new Size(Math.max(maxWidth, pen.x), lines * lineHeight);
     }
 
     /**
@@ -613,14 +614,15 @@ public final class Font {
         }
         TextLayout computed = buildTextLayout(text, style);
         synchronized (textLayoutCache) {
-            textLayoutCache.put(key, computed);
-            if (textLayoutCache.size() > MAX_LAYOUT_CACHE_ENTRIES) {
-                Iterator<Map.Entry<TextLayoutKey, TextLayout>> iterator =
-                        textLayoutCache.entrySet().iterator();
-                if (iterator.hasNext()) {
-                    iterator.next();
-                    iterator.remove();
-                }
+            TextLayout existing = textLayoutCache.putIfAbsent(key, computed);
+            if (existing != null) {
+                return existing;
+            }
+            // Keep room for small labels alongside a large editor document.
+            cachedCharacters += key.weight();
+            while (textLayoutCache.size() > MAX_LAYOUT_CACHE_ENTRIES
+                    || cachedCharacters > MAX_LAYOUT_CHARACTERS) {
+                cachedCharacters -= textLayoutCache.pollFirstEntry().getKey().weight();
             }
         }
         return computed;
@@ -632,7 +634,11 @@ public final class Font {
         float top = alignedTop(0, specs.size() * resolvedLineHeight, style.vertical());
         List<TextGlyph> quads = new ArrayList<>();
         List<TextLine> lines = new ArrayList<>(specs.size());
-        float[] spacing = new float[specs.size()];
+        int visibleEnd = specs.getLast().end();
+        float[] advances = new float[visibleEnd];
+        // The fallback ellipsis can add three glyphs beyond the retained source range.
+        int[] sources = new int[visibleEnd + 3];
+        int[] firstGlyph = new int[specs.size() + 1];
         boolean justify = style.horizontal() == HorizontalAlignment.JUSTIFY;
         float maxWidth = 0;
         for (int index = 0; index < specs.size(); index++) {
@@ -642,16 +648,37 @@ public final class Font {
             int spaces = justify ? spaceCount(lineText) : 0;
             float extraSpace = justify && !spec.paragraphEnd() && spaces > 0 && style.maxWidth() > width
                     ? (style.maxWidth() - width) / spaces : 0;
-            spacing[index] = extraSpace;
             float lineX = justify ? 0 : alignedX(0, width, style.horizontal());
             float lineY = top + index * resolvedLineHeight;
-            walk(lineText, lineX, lineY, quads, extraSpace);
+            firstGlyph[index] = quads.size();
+            LinePen pen = new LinePen();
+            for (int offset = 0; offset < lineText.length(); ) {
+                int source = spec.start() + offset;
+                int codepoint = lineText.codePointAt(offset);
+                int units = Character.charCount(codepoint);
+                float before = pen.x;
+                Glyph glyph = pen.advance(codepoint, extraSpace);
+                if (source < spec.end()) {
+                    if (units == 2) {
+                        advances[source] = before;
+                    }
+                    advances[source + units - 1] = pen.x;
+                }
+                if (glyph != null && glyph.width() > 0 && glyph.height() > 0) {
+                    sources[quads.size()] = Math.min(source, spec.end());
+                    Rect bounds = new Rect(lineX + pen.origin + glyph.offsetX(),
+                            lineY + ascent + glyph.offsetY(), glyph.width(), glyph.height());
+                    quads.add(new TextGlyph(bounds, glyph.uv()));
+                }
+                offset += units;
+            }
             float visibleWidth = width + extraSpace * spaces;
             lines.add(new TextLine(spec.start(), spec.end(), lineX, lineY, visibleWidth));
             maxWidth = Math.max(maxWidth, visibleWidth);
         }
+        firstGlyph[specs.size()] = quads.size();
         return new TextLayout(this, text, style, new Size(maxWidth, specs.size() * resolvedLineHeight),
-                resolvedLineHeight, quads, lines, spacing);
+                resolvedLineHeight, quads, lines, advances, sources, firstGlyph);
     }
 
     private static int spaceCount(String text) {
@@ -667,62 +694,52 @@ public final class Font {
 
     private List<LineSpec> wrapLines(String text, TextStyle style) {
         List<LineSpec> lines = new ArrayList<>();
-        int paragraphStart = 0;
-        for (int index = 0; index <= text.length(); index++) {
-            if (index == text.length() || text.charAt(index) == '\n') {
-                wrapParagraph(text.substring(paragraphStart, index), paragraphStart, style, lines);
-                paragraphStart = index + 1;
+        int start = 0;
+        while (true) {
+            int newline = text.indexOf('\n', start);
+            int end = newline < 0 ? text.length() : newline;
+            wrapParagraph(text, start, end, style, lines);
+            if (lines.size() == style.maxLines()) {
+                LineSpec last = lines.getLast();
+                if (style.overflow() == TextOverflow.ELLIPSIS && (newline >= 0 || !last.paragraphEnd())) {
+                    lines.set(lines.size() - 1, truncate(last, style.maxWidth()));
+                }
+                break;
             }
-        }
-        int maxLines = style.maxLines();
-        if (maxLines > 0 && lines.size() > maxLines) {
-            while (lines.size() > maxLines) {
-                lines.remove(lines.size() - 1);
+            if (newline < 0) {
+                break;
             }
-            if (style.overflow() == TextOverflow.ELLIPSIS) {
-                int lastIndex = lines.size() - 1;
-                LineSpec last = lines.get(lastIndex);
-                lines.set(lastIndex, truncate(last, style.maxWidth()));
-            }
+            start = newline + 1;
         }
         return lines;
     }
 
-    private void wrapParagraph(String paragraph, int paragraphStart, TextStyle style,
-                               List<LineSpec> lines) {
-        if (paragraph.isEmpty()) {
-            lines.add(new LineSpec(paragraphStart, paragraphStart, "", true, 0));
-            return;
-        }
+    private void wrapParagraph(String text, int start, int end, TextStyle style, List<LineSpec> lines) {
         float maxWidth = style.maxWidth();
-        if (maxWidth <= 0) {
-            float width = walk(paragraph, 0, 0, null).width();
-            lines.add(new LineSpec(paragraphStart, paragraphStart + paragraph.length(), paragraph,
-                    true, width));
+        if (start == end || maxWidth <= 0) {
+            String paragraph = text.substring(start, end);
+            lines.add(new LineSpec(start, end, paragraph, true, measure(paragraph).width()));
             return;
         }
-        int lineStart = 0;
-        while (lineStart < paragraph.length()) {
-            LineBreak lineBreak = findLineBreak(paragraph, lineStart, maxWidth);
+        while (start < end && (style.maxLines() == 0 || lines.size() < style.maxLines())) {
+            LineBreak lineBreak = findLineBreak(text, start, end, maxWidth);
             int lineEnd = lineBreak.end();
-            String lineText = paragraph.substring(lineStart, lineEnd);
-            int start = paragraphStart + lineStart;
-            lineStart = lineEnd;
-            while (lineStart < paragraph.length()
-                    && (paragraph.charAt(lineStart) == ' ' || paragraph.charAt(lineStart) == '\t')) {
-                lineStart++;
+            int next = lineEnd;
+            while (next < end && (text.charAt(next) == ' ' || text.charAt(next) == '\t')) {
+                next++;
             }
-            lines.add(new LineSpec(start, paragraphStart + lineEnd, lineText,
-                    lineStart == paragraph.length(), lineBreak.width()));
+            lines.add(new LineSpec(start, lineEnd, text.substring(start, lineEnd),
+                    next == end, lineBreak.width()));
+            start = next;
         }
     }
 
-    private LineBreak findLineBreak(String paragraph, int start, float maxWidth) {
+    private LineBreak findLineBreak(String paragraph, int start, int limit, float maxWidth) {
         int end = start;
         int lastBreak = -1;
         float lastBreakWidth = 0;
         LinePen pen = new LinePen();
-        while (end < paragraph.length()) {
+        while (end < limit) {
             int codepoint = paragraph.codePointAt(end);
             int next = end + Character.charCount(codepoint);
             float before = pen.x;
@@ -756,62 +773,42 @@ public final class Font {
         String text = line.text();
         int keep = text.length();
         if (maxWidth > 0) {
-            while (keep > 0 && walk(text.substring(0, keep) + ellipsis, 0, 0, null).width() > maxWidth) {
-                int previous = text.offsetByCodePoints(keep, -1);
-                keep = previous;
-            }
-            if (walk(ellipsis, 0, 0, null).width() > maxWidth) {
+            if (measure(ellipsis).width() > maxWidth) {
                 return new LineSpec(line.start(), line.start(), "", true, 0);
+            }
+            keep = 0;
+            LinePen pen = new LinePen();
+            for (int index = 0; index < text.length(); ) {
+                int codepoint = text.codePointAt(index);
+                index += Character.charCount(codepoint);
+                pen.advance(codepoint, 0);
+                float width = pen.x;
+                int previous = pen.previous;
+                for (int suffix = 0; suffix < ellipsis.length(); suffix++) {
+                    pen.advance(ellipsis.charAt(suffix), 0);
+                }
+                if (pen.x <= maxWidth) {
+                    keep = index;
+                }
+                pen.x = width;
+                pen.previous = previous;
             }
         }
         String truncated = text.substring(0, keep) + ellipsis;
         return new LineSpec(line.start(), line.start() + keep, truncated, true,
-                walk(truncated, 0, 0, null).width());
+                measure(truncated).width());
     }
 
-    private Size walk(String text, float x, float y, List<TextGlyph> quads) {
-        return walk(text, x, y, quads, 0);
-    }
-
-    private Size walk(String text, float x, float y, List<TextGlyph> quads, float extraSpace) {
-        LinePen pen = new LinePen();
-        float baseline = y + ascent;
-        float maxWidth = 0;
-        int lines = 1;
-        for (int index = 0; index < text.length(); ) {
-            int codepoint = text.codePointAt(index);
-            index += Character.charCount(codepoint);
-            if (codepoint == '\n') {
-                maxWidth = Math.max(maxWidth, pen.x);
-                pen = new LinePen();
-                baseline += lineHeight;
-                lines++;
-                continue;
-            }
-            Glyph glyph = pen.advance(codepoint, extraSpace);
-            if (quads != null && glyph != null && glyph.width() > 0 && glyph.height() > 0) {
-                quads.add(new TextGlyph(new Rect(x + pen.origin + glyph.offsetX(), baseline + glyph.offsetY(),
-                        glyph.width(), glyph.height()), glyph.uv()));
-            }
-        }
-        maxWidth = Math.max(maxWidth, pen.x);
-        return new Size(maxWidth, lines * lineHeight);
-    }
-
-    final class LinePen {
+    private final class LinePen {
         private float x;
         private float origin;
         private int previous = -1;
-
-        float position() {
-            return x;
-        }
 
         Glyph advance(int codepoint, float extraSpace) {
             if (codepoint == '\r') {
                 return null;
             }
-            Glyph glyph = glyphs.get(codepoint == '\t' ? ' ' : codepoint);
+            Glyph glyph = glyph(codepoint == '\t' ? ' ' : codepoint);
             if (glyph == null || codepoint == '\t') {
                 if (glyph != null) {
                     x += (glyph.advance() + letterSpacing) * 4 + extraSpace;
@@ -1049,11 +1046,10 @@ public final class Font {
     private record PlacedGlyph(StyledDraft draft, int x, int y) {
     }
 
-    private record LayoutKey(String text, HorizontalAlignment horizontal,
-                             VerticalAlignment vertical) {
-    }
-
     private record TextLayoutKey(String text, TextStyle style) {
+        private int weight() {
+            return Math.min(text.length(), MAX_LAYOUT_CHARACTERS / 2);
+        }
     }
 
     private record LineSpec(int start, int end, String text, boolean paragraphEnd, float width) {

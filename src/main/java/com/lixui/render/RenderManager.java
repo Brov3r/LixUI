@@ -15,6 +15,7 @@ import com.lixui.text.FontStyle;
 import com.lixui.text.HorizontalAlignment;
 import com.lixui.text.SystemFonts;
 import com.lixui.text.TextGlyph;
+import com.lixui.text.TextLayout;
 import com.lixui.text.TextStyle;
 import com.lixui.text.VerticalAlignment;
 
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.IntFunction;
 
 /**
  * Backend-specific drawing manager used by widgets and custom draw code.
@@ -707,6 +709,59 @@ public final class RenderManager {
         text(font, text, position.x(), position.y(), color, style);
     }
 
+    /**
+     * Draws a positioned layout with colors selected by UTF-16 source index.
+     * The current opacity, clip and transform apply to all glyphs.
+     *
+     * @param layout text positioned relative to the anchor
+     * @param x horizontal anchor in logical UI units
+     * @param y vertical anchor in logical UI units
+     * @param colorAt color for each drawn glyph, using the truncation index for an ellipsis
+     * @throws NullPointerException if the layout, callback or a returned color is null
+     * @throws IllegalArgumentException if the layout font belongs to another manager
+     * @throws IllegalStateException if no frame is in progress
+     */
+    public void textLayout(TextLayout layout, float x, float y, IntFunction<Color> colorAt) {
+        Objects.requireNonNull(layout, "layout");
+        Objects.requireNonNull(colorAt, "colorAt");
+        DrawList target = list();
+        Texture atlas = requireAtlas(layout.font());
+        Rect clip = target.clip();
+        if (clip.isEmpty() || layout.glyphs().isEmpty()) {
+            return;
+        }
+        Transform transform = currentTransform();
+        Rect area = null;
+        if (isTranslation(transform)) {
+            // Snapping can move an edge into the clip by half a physical pixel.
+            float dx = 0.5f / viewport.scaleX();
+            float dy = 0.5f / viewport.scaleY();
+            area = new Rect(clip.x() - transform.m02() - x - dx, clip.y() - transform.m12() - y - dy,
+                    clip.width() + 2 * dx, clip.height() + 2 * dy);
+        }
+        List<TextGlyph> glyphs = new ArrayList<>();
+        List<Color> colors = new ArrayList<>();
+        layout.forEachGlyph(area, (glyph, index) -> {
+            glyphs.add(positionGlyph(glyph, x, y, transform));
+            colors.add(applyOpacity(Objects.requireNonNull(colorAt.apply(index), "color")));
+        });
+        target.text(atlas, glyphs, colors, transform);
+    }
+
+    private Texture requireAtlas(Font font) {
+        Texture atlas = fontAtlases.get(font);
+        if (atlas == null) {
+            throw new IllegalArgumentException("Font was not created by this render manager.");
+        }
+        return atlas;
+    }
+
+    private TextGlyph positionGlyph(TextGlyph glyph, float x, float y, Transform transform) {
+        Rect bounds = glyph.bounds();
+        Rect moved = new Rect(bounds.x() + x, bounds.y() + y, bounds.width(), bounds.height());
+        return new TextGlyph(snapToPixel(moved, transform), glyph.uv());
+    }
+
     private void drawText(Font font, String text, float x, float y, Paint paint,
                           List<TextGlyph> relative) {
         Objects.requireNonNull(font, "font");
@@ -715,10 +770,7 @@ public final class RenderManager {
         paint = applyOpacity(paint);
         Objects.requireNonNull(relative, "relative");
         DrawList target = list();
-        Texture atlas = fontAtlases.get(font);
-        if (atlas == null) {
-            throw new IllegalArgumentException("Font was not created by this render manager.");
-        }
+        Texture atlas = requireAtlas(font);
         if (relative.isEmpty()) {
             return;
         }
@@ -727,10 +779,9 @@ public final class RenderManager {
         List<TextGlyph> glyphs = new ArrayList<>(relative.size());
         List<Color> colors = new ArrayList<>(relative.size());
         for (TextGlyph glyph : relative) {
-            TextGlyph translated = glyph.translate(x, y);
-            Rect snapped = snapToPixel(translated.bounds(), transform);
-            glyphs.add(new TextGlyph(snapped, translated.uv()));
-            colors.add(solid != null ? solid : paint.colorAt(snapped.center()));
+            TextGlyph positioned = positionGlyph(glyph, x, y, transform);
+            glyphs.add(positioned);
+            colors.add(solid != null ? solid : paint.colorAt(positioned.bounds().center()));
         }
         target.text(atlas, glyphs, colors, transform);
     }

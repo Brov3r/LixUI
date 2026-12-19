@@ -7,6 +7,7 @@ import com.lixui.geometry.Size;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.ObjIntConsumer;
 
 /**
  * A wrapped and optionally truncated text block relative to its top-left origin.
@@ -21,10 +22,17 @@ public final class TextLayout {
     private final float lineHeight;
     private final List<TextGlyph> glyphs;
     private final List<TextLine> lines;
-    private final float[] spacing;
+    private final float[] advances;
+    private final int[] sources;
+    private final int[] firstGlyph;
+    private final boolean[] unordered;
+    private final float maxWidth;
+    private final float minTop;
+    private final float maxBottom;
 
     TextLayout(Font font, String text, TextStyle style, Size size, float lineHeight,
-               List<TextGlyph> glyphs, List<TextLine> lines, float[] spacing) {
+               List<TextGlyph> glyphs, List<TextLine> lines, float[] advances,
+               int[] sources, int[] firstGlyph) {
         this.font = Objects.requireNonNull(font, "font");
         this.text = Objects.requireNonNull(text, "text");
         this.style = Objects.requireNonNull(style, "style");
@@ -32,7 +40,88 @@ public final class TextLayout {
         this.lineHeight = lineHeight;
         this.glyphs = List.copyOf(glyphs);
         this.lines = List.copyOf(lines);
-        this.spacing = spacing;
+        this.advances = advances;
+        this.sources = sources;
+        this.firstGlyph = firstGlyph;
+        unordered = new boolean[lines.size()];
+        float width = 0;
+        float top = 0;
+        float bottom = 0;
+        for (int row = 0; row < lines.size(); row++) {
+            float previous = Float.NEGATIVE_INFINITY;
+            float y = lines.get(row).y();
+            for (int index = firstGlyph[row]; index < firstGlyph[row + 1]; index++) {
+                Rect bounds = glyphs.get(index).bounds();
+                if (bounds.x() < previous) {
+                    unordered[row] = true;
+                }
+                previous = bounds.x();
+                width = Math.max(width, bounds.width());
+                top = Math.min(top, bounds.y() - y);
+                bottom = Math.max(bottom, bounds.bottom() - y);
+            }
+        }
+        maxWidth = width;
+        minTop = top;
+        maxBottom = bottom;
+    }
+
+    /**
+     * Returns the font whose atlas supplies the glyphs.
+     *
+     * @return the font used for this layout
+     */
+    public Font font() {
+        return font;
+    }
+
+    /**
+     * Visits glyphs intersecting a block-local rectangle in drawing order.
+     *
+     * @param area visible region before pixel snapping, or null to visit all glyphs
+     * @param visitor receives each glyph and its UTF-16 source index, or the truncation
+     *                index for an inserted ellipsis
+     * @throws NullPointerException if the visitor is null
+     */
+    public void forEachGlyph(Rect area, ObjIntConsumer<TextGlyph> visitor) {
+        Objects.requireNonNull(visitor, "visitor");
+        if (area == null) {
+            for (int index = 0; index < glyphs.size(); index++) {
+                visitor.accept(glyphs.get(index), sources[index]);
+            }
+            return;
+        }
+        if (area.isEmpty() || glyphs.isEmpty()) {
+            return;
+        }
+        int last = lineAtY(area.bottom() - minTop);
+        for (int row = lineAtY(area.y() - maxBottom); row <= last; row++) {
+            int start = firstGlyph[row];
+            int end = firstGlyph[row + 1];
+            // Negative spacing and overhanging glyphs can reverse drawing order along X.
+            if (!unordered[row]) {
+                int high = end;
+                while (start < high) {
+                    int mid = (start + high) >>> 1;
+                    if (glyphs.get(mid).bounds().x() < area.x() - maxWidth) {
+                        start = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+            }
+            for (int index = start; index < end; index++) {
+                TextGlyph glyph = glyphs.get(index);
+                Rect bounds = glyph.bounds();
+                if (!unordered[row] && bounds.x() >= area.right()) {
+                    break;
+                }
+                if (bounds.x() < area.right() && bounds.right() > area.x()
+                        && bounds.y() < area.bottom() && bounds.bottom() > area.y()) {
+                    visitor.accept(glyph, sources[index]);
+                }
+            }
+        }
     }
 
     /**
@@ -99,7 +188,7 @@ public final class TextLayout {
     public Point caretPosition(int index) {
         int row = lineAt(index);
         TextLine line = lines.get(row);
-        float x = line.x() + caretX(line, index, spacing[row]);
+        float x = line.x() + caretX(line, index);
         return new Point(x, line.y());
     }
 
@@ -116,12 +205,10 @@ public final class TextLayout {
         int bestIndex = line.start();
         float bestDistance = Math.abs(x - line.x());
         int index = line.start();
-        Font.LinePen pen = font.new LinePen();
         while (index < line.end()) {
             int codepoint = text.codePointAt(index);
             index += Character.charCount(codepoint);
-            pen.advance(codepoint, spacing[row]);
-            float distance = Math.abs(x - (line.x() + pen.position()));
+            float distance = Math.abs(x - (line.x() + advances[index - 1]));
             if (distance < bestDistance) {
                 bestDistance = distance;
                 bestIndex = index;
@@ -141,19 +228,22 @@ public final class TextLayout {
     public List<Rect> selectionRects(int start, int end) {
         int from = Math.max(0, Math.min(start, end));
         int to = Math.min(text.length(), Math.max(start, end));
-        List<Rect> rects = new ArrayList<>();
-        if (from == to) {
+        if (from >= to) {
             return List.of();
         }
-        for (int row = 0; row < lines.size(); row++) {
+        List<Rect> rects = new ArrayList<>();
+        for (int row = lineAt(from); row < lines.size(); row++) {
             TextLine line = lines.get(row);
+            if (line.start() >= to) {
+                break;
+            }
             int lineStart = Math.max(from, line.start());
             int lineEnd = Math.min(to, line.end());
             if (lineStart >= lineEnd) {
                 continue;
             }
-            float first = line.x() + caretX(line, lineStart, spacing[row]);
-            float second = line.x() + caretX(line, lineEnd, spacing[row]);
+            float first = line.x() + caretX(line, lineStart);
+            float second = line.x() + caretX(line, lineEnd);
             rects.add(new Rect(Math.min(first, second), line.y(),
                     Math.abs(second - first), lineHeight));
         }
@@ -161,36 +251,41 @@ public final class TextLayout {
     }
 
     private int lineAt(int index) {
-        int clamped = Math.clamp(index, 0, text.length());
-        int selected = 0;
-        for (int row = 1; row < lines.size(); row++) {
-            if (clamped < lines.get(row).start()) {
-                break;
+        int low = 0;
+        int high = lines.size();
+        while (low + 1 < high) {
+            int mid = (low + high) >>> 1;
+            if (lines.get(mid).start() <= index) {
+                low = mid;
+            } else {
+                high = mid;
             }
-            selected = row;
         }
-        return selected;
+        return low;
     }
 
-    private int lineAtY(float y) {
-        if (lines.size() == 1 || lineHeight <= 0) {
-            return 0;
+    /**
+     * Finds the visual row containing a vertical position.
+     *
+     * @param y vertical coordinate relative to the block origin
+     * @return the row index clamped to the first and last visible rows
+     */
+    public int lineAtY(float y) {
+        int low = 0;
+        int high = lines.size();
+        while (low + 1 < high) {
+            int mid = (low + high) >>> 1;
+            if (lines.get(mid).y() <= y) {
+                low = mid;
+            } else {
+                high = mid;
+            }
         }
-        float relative = y - lines.get(0).y();
-        int index = (int) Math.floor(relative / lineHeight);
-        return Math.clamp(index, 0, lines.size() - 1);
+        return low;
     }
 
-    private float caretX(TextLine line, int index, float extraSpace) {
-        Font.LinePen pen = font.new LinePen();
+    private float caretX(TextLine line, int index) {
         int end = Math.min(index, line.end());
-        for (int start = line.start(); start < end; ) {
-            int codepoint = text.codePointAt(start);
-            start += Character.charCount(codepoint);
-            if (start <= end) {
-                pen.advance(codepoint, extraSpace);
-            }
-        }
-        return pen.position();
+        return end <= line.start() ? 0 : advances[end - 1];
     }
 }

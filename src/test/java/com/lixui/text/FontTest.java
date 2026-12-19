@@ -6,6 +6,7 @@ import com.lixui.render.ImageData;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +22,47 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FontTest {
     private static final Rect UV = new Rect(0, 0, 0.25f, 0.5f);
+
+    @Test
+    void mapsVisibleGlyphsToSourceOffsetsAcrossTabsMissingCharactersAndWraps() {
+        Font font = testFont(2);
+        String text = "AB\t\uD83D\uDE00A\n B";
+        TextLayout layout = font.layoutBlockRelative(text, TextStyle.DEFAULT);
+        List<Integer> indices = new ArrayList<>();
+        layout.forEachGlyph(new Rect(0, 0, 200, 36), (glyph, index) -> indices.add(index));
+        assertEquals(List.of(0, 1, 5, 8), indices);
+        assertEquals(layout.caretPosition(3), layout.caretPosition(4));
+        assertEquals(font.measure(text.substring(0, 6)).width(), layout.caretPosition(6).x());
+        indices.clear();
+        layout.forEachGlyph(new Rect(0, 18, 200, 18), (glyph, index) -> indices.add(index));
+        assertEquals(List.of(8), indices);
+        TextStyle wrap = new TextStyle(10, 0, 0, TextOverflow.CLIP,
+                HorizontalAlignment.LEFT, VerticalAlignment.TOP);
+        TextLayout split = font.layoutBlockRelative("AA", wrap);
+        assertEquals(0, split.caretPosition(1).x());
+        assertEquals(List.of(new Rect(0, 0, 10, 18)), split.selectionRects(1, 0));
+    }
+
+    @Test
+    void cullsByInkBoundsEvenWhenNegativeSpacingReversesGlyphs() {
+        TextLayout layout = testFont(-25).layoutBlockRelative("AB", TextStyle.DEFAULT);
+        List<Integer> visible = new ArrayList<>();
+        layout.forEachGlyph(layout.glyphs().getLast().bounds(), (glyph, index) -> visible.add(index));
+        assertEquals(List.of(1), visible);
+    }
+
+    @Test
+    void distinguishesATrailingNewlineFromAnExactFitAtTheLineLimit() {
+        TextStyle style = new TextStyle(25, 0, 1, TextOverflow.ELLIPSIS,
+                HorizontalAlignment.LEFT, VerticalAlignment.TOP);
+        Font font = testFont();
+        assertEquals(10, font.measure("A", style).width());
+        assertEquals(22, font.measure("A\n", style).width());
+        assertEquals(22, font.measure("A ".repeat(20_000), style).width());
+        TextLayout layout = font.layoutBlockRelative("A\n".repeat(10_000), TextStyle.DEFAULT);
+        assertEquals(180_000, layout.caretPosition(20_000).y());
+        assertEquals(List.of(new Rect(0, 179_982, 10, 18)), layout.selectionRects(19_998, 20_000));
+    }
 
     @Test
     void positionsGlyphsWithAdvancesKerningAndLineHeight() {
